@@ -1,0 +1,47 @@
+<svg font-family="Segoe UI, system-ui, sans-serif" width="1200" height="800" viewBox="0 0 1200 800" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Tethr refined logo: app icon, lockups, small sizes and colors">
+<defs>
+<g id="tt-mk"><path d="M153 359L345 167" stroke="currentColor" stroke-width="36" fill="none"></path><circle cx="153" cy="359" r="50" fill="currentColor"></circle><circle cx="345" cy="167" r="64" fill="currentColor"></circle><circle cx="345" cy="167" r="28" style="fill:var(--h)"></circle></g>
+<g id="tt-ic"><rect width="512" height="512" rx="114" style="fill:var(--b)"></rect><use href="#tt-mk" style="color:var(--f);--h:var(--b)"></use></g>
+<g id="tt-wm" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"><path d="M0-132V-22A22 22 0 0 0 22 0H32M-28-96H36M66-48H162A48 48 0 1 0 150.8-17.1M220-132V-22A22 22 0 0 0 242 0H252M192-96H256M294-168V0M294-48A48 48 0 0 1 390-48V0M434-96V0M434-48A48 48 0 0 1 482-96"></path></g>
+</defs>
+<rect width="1200" height="800" fill="#E9E9E2"></rect>
+<rect x="48" y="48" width="400" height="400" rx="28" fill="#F6F6F1"></rect>
+<rect x="472" y="48" width="680" height="188" rx="28" fill="#FFFFFF"></rect>
+<rect x="472" y="260" width="680" height="188" rx="28" fill="#0D0D0B"></rect>
+<rect x="48" y="472" width="680" height="280" rx="28" fill="#F6F6F1"></rect>
+<rect x="752" y="472" width="400" height="280" rx="28" fill="#F6F6F1"></rect>
+<g font-size="13" fill="#6B6B64">
+<text x="72" y="80">Primary app icon</text>
+<text x="496" y="80">Lockup · light</text>
+<text x="496" y="292" fill="#A8A8A0">Lockup · dark</text>
+<text x="72" y="508">Scales down cleanly</text>
+<text x="776" y="508">Palette</text>
+<text x="72" y="700">96 · 64 · 40 · 28 px</text>
+<text x="480" y="700">Reversed</text>
+<text x="608" y="700">Light</text>
+</g>
+<use href="#tt-ic" transform="translate(108 112) scale(.547)" style="--b:#B8F23A;--f:#0D0D0B"></use>
+<use href="#tt-mk" transform="translate(495.2 34.5) scale(.42)" style="color:#0D0D0B;--h:#FFFFFF"></use>
+<use href="#tt-wm" transform="translate(732.9 202.5) scale(.72)" style="color:#0D0D0B"></use>
+<use href="#tt-mk" transform="translate(495.2 246.5) scale(.42)" style="color:#B8F23A;--h:#0D0D0B"></use>
+<use href="#tt-wm" transform="translate(732.9 414.5) scale(.72)" style="color:#F6F6F1"></use>
+<use href="#tt-ic" transform="translate(72 562) scale(.1875)" style="--b:#B8F23A;--f:#0D0D0B"></use>
+<use href="#tt-ic" transform="translate(192 578) scale(.125)" style="--b:#B8F23A;--f:#0D0D0B"></use>
+<use href="#tt-ic" transform="translate(280 590) scale(.0781)" style="--b:#B8F23A;--f:#0D0D0B"></use>
+<use href="#tt-ic" transform="translate(336 596) scale(.0547)" style="--b:#B8F23A;--f:#0D0D0B"></use>
+<use href="#tt-ic" transform="translate(480 562) scale(.1875)" style="--b:#0D0D0B;--f:#B8F23A"></use>
+<use href="#tt-ic" transform="translate(608 562) scale(.1875)" style="--b:#FFFFFF;--f:#0D0D0B"></use>
+<rect x="776" y="540" width="104" height="120" rx="18" fill="#B8F23A"></rect>
+<rect x="900" y="540" width="104" height="120" rx="18" fill="#0D0D0B"></rect>
+<rect x="1024" y="540" width="104" height="120" rx="18" fill="#F6F6F1" stroke="#CFCFC6"></rect>
+<g font-size="13" fill="#0D0D0B">
+<text x="776" y="692">Lime</text>
+<text x="900" y="692">Ink</text>
+<text x="1024" y="692">Paper</text>
+</g>
+<g font-size="12" fill="#6B6B64">
+<text x="776" y="712">#B8F23A</text>
+<text x="900" y="712">#0D0D0B</text>
+<text x="1024" y="712">#F6F6F1</text>
+</g>
+</svg>
