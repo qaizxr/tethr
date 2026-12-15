@@ -8,14 +8,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncWriteExt, BufWriter},
     sync::mpsc,
     task::{JoinHandle, JoinSet},
-    time::timeout,
+    time::{Instant, timeout, timeout_at},
 };
 
 const MIN_PAYLOAD: usize = 64 * 1024;
 const MAX_LANES: u8 = 4;
+pub(crate) const LANE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+const LANE_IO_TIMEOUT: Duration = Duration::from_secs(60);
+const LANE_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) fn count(manifest: &crate::transfer::Manifest) -> u8 {
     // Each extra TLS connection costs a handshake. Count only eligible files.
@@ -46,18 +49,29 @@ where
     F: Fn() -> Fut,
     Fut: Future<Output = Result<(Wire, String)>> + Send + 'static,
 {
-    stream.write_u8(n).await?;
-    stream.flush().await?;
+    timeout(LANE_HANDSHAKE_TIMEOUT, async {
+        stream.write_u8(n).await?;
+        stream.flush().await
+    })
+    .await??;
+    if n == 0 {
+        return Ok(Vec::new());
+    }
     let mut pending = JoinSet::new();
     for _ in 0..n {
         pending.spawn(dial_one());
     }
     let mut lanes = Vec::with_capacity(n as usize);
-    while let Some(result) = pending.join_next().await {
+    let deadline = Instant::now() + LANE_HANDSHAKE_TIMEOUT;
+    while let Some(result) = timeout_at(deadline, pending.join_next()).await? {
         let (mut lane, id) = result??;
         ensure!(id == expected_peer_id, "Lane identity mismatch");
-        let key = timeout(Duration::from_secs(15), stream.read_u64()).await??;
-        lane.write_u64(key).await?;
+        let key = timeout_at(deadline, stream.read_u64()).await??;
+        timeout_at(deadline, async {
+            lane.write_all(&key.to_be_bytes()).await?;
+            lane.flush().await
+        })
+        .await??;
         lanes.push(lane);
     }
     Ok(lanes)
@@ -70,12 +84,15 @@ pub(crate) struct Waiting(Mutex<HashMap<Key, oneshot::Sender<Wire>>>);
 
 struct WaitingGuard<'a> {
     map: &'a Mutex<HashMap<Key, oneshot::Sender<Wire>>>,
-    key: Key,
+    keys: Vec<Key>,
 }
 
 impl Drop for WaitingGuard<'_> {
     fn drop(&mut self) {
-        self.map.lock().unwrap().remove(&self.key);
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        for key in &self.keys {
+            map.remove(key);
+        }
     }
 }
 
@@ -84,28 +101,50 @@ impl Waiting {
         let tx = self
             .0
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .remove(&(id, key))
             .context("Unexpected data lane")?;
         tx.send(wire)
             .map_err(|_| anyhow::anyhow!("Transfer expired"))
     }
 
-    pub(crate) async fn accept(&self, s: &mut Wire, peer: &str) -> Result<Vec<Wire>> {
-        let n = s.read_u8().await?;
+    pub(crate) async fn accept<S>(&self, s: &mut S, peer: &str) -> Result<Vec<Wire>>
+    where
+        S: AsyncReadExt + AsyncWriteExt + Unpin,
+    {
+        let n = timeout(LANE_HANDSHAKE_TIMEOUT, s.read_u8()).await??;
         ensure!(n <= MAX_LANES, "Invalid number of data lanes");
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        let mut keys = Vec::with_capacity(n as usize);
+        let mut receivers = Vec::with_capacity(n as usize);
+        let mut wire_keys = Vec::with_capacity(n as usize * 8);
+        {
+            let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            for _ in 0..n {
+                let mut key = rand::random();
+                while map.contains_key(&(peer.to_owned(), key)) {
+                    key = rand::random();
+                }
+                let (tx, rx) = oneshot::channel();
+                let entry = (peer.to_owned(), key);
+                map.insert(entry.clone(), tx);
+                keys.push(entry);
+                receivers.push(rx);
+                wire_keys.extend_from_slice(&key.to_be_bytes());
+            }
+        }
+        let _guard = WaitingGuard { map: &self.0, keys };
+        let deadline = Instant::now() + LANE_HANDSHAKE_TIMEOUT;
+        timeout_at(deadline, async {
+            s.write_all(&wire_keys).await?;
+            s.flush().await
+        })
+        .await??;
         let mut streams = Vec::with_capacity(n as usize);
-        for _ in 0..n {
-            let key = rand::random();
-            let (tx, rx) = oneshot::channel();
-            let entry = (peer.to_owned(), key);
-            self.0.lock().unwrap().insert(entry.clone(), tx);
-            let _guard = WaitingGuard {
-                map: &self.0,
-                key: entry,
-            };
-            s.write_u64(key).await?;
-            let stream = timeout(Duration::from_secs(15), rx).await??;
+        for rx in receivers {
+            let stream = timeout_at(deadline, rx).await??;
             streams.push(stream);
         }
         Ok(streams)
@@ -118,13 +157,18 @@ pub(crate) struct Buffers(Arc<Mutex<Vec<Vec<u8>>>>);
 
 impl Buffers {
     pub fn take(&self, size: usize) -> Vec<u8> {
-        let mut bytes = self.0.lock().unwrap().pop().unwrap_or_default();
+        let mut bytes = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop()
+            .unwrap_or_default();
         bytes.resize(size, 0);
         bytes
     }
 
     pub fn recycle(&self, bytes: Vec<u8>) {
-        let mut free = self.0.lock().unwrap();
+        let mut free = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if free.len() < 4 {
             free.push(bytes);
         }
@@ -161,7 +205,12 @@ impl<T> Pool<T> {
     }
 
     fn disconnect_error(&self) -> anyhow::Error {
-        if let Some(msg) = self.error.lock().unwrap().as_ref() {
+        if let Some(msg) = self
+            .error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
             anyhow::anyhow!("Data lane failed: {msg}")
         } else {
             anyhow::anyhow!("Data lane disconnected")
@@ -181,7 +230,7 @@ pub(crate) struct Flushed(Arc<Mutex<(u64, u64)>>);
 
 impl Flushed {
     pub fn take(&self) -> (u64, u64) {
-        std::mem::take(&mut *self.0.lock().unwrap())
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 
@@ -193,7 +242,7 @@ pub(crate) struct Frame {
 pub(crate) type Receivers = Pool<mpsc::Receiver<Frame>>;
 
 fn record_error(slot: &LaneError, err: anyhow::Error) {
-    let mut guard = slot.lock().unwrap();
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
         *guard = Some(format!("{err:#}"));
     }
@@ -205,13 +254,14 @@ impl Senders {
         let error = LaneError::default();
         let mut channels = Vec::with_capacity(streams.len());
         let mut workers = Vec::with_capacity(streams.len());
-        for mut stream in streams {
+        for stream in streams {
             let buffers = buffers.clone();
             let flushed = flushed.clone();
             let error = error.clone();
             let (tx, mut rx) = mpsc::channel(1);
             channels.push(tx);
             workers.push(tokio::spawn(async move {
+                let mut stream = BufWriter::with_capacity(64 * 1024, stream);
                 let run: Result<()> = async {
                     while let Some(request) = rx.recv().await {
                         let (data, logical) = match request {
@@ -221,11 +271,14 @@ impl Senders {
                                 continue;
                             }
                         };
-                        stream.write_u32(data.len() as u32).await?;
-                        stream.write_all(&data).await?;
-                        stream.flush().await?;
+                        timeout(LANE_IO_TIMEOUT, async {
+                            stream.write_all(&(data.len() as u32).to_be_bytes()).await?;
+                            stream.write_all(&data).await?;
+                            stream.flush().await
+                        })
+                        .await??;
                         {
-                            let mut counts = flushed.0.lock().unwrap();
+                            let mut counts = flushed.0.lock().unwrap_or_else(|e| e.into_inner());
                             counts.0 += logical as u64;
                             counts.1 += data.len() as u64;
                         }
@@ -253,7 +306,12 @@ impl Senders {
     }
 
     pub async fn send(&mut self, data: Vec<u8>, logical: usize) -> Result<()> {
-        if self.next().send(WriteRequest::Frame(data, logical)).await.is_err() {
+        if self
+            .next()
+            .send(WriteRequest::Frame(data, logical))
+            .await
+            .is_err()
+        {
             return Err(self.disconnect_error());
         }
         Ok(())
@@ -285,16 +343,24 @@ impl Receivers {
             workers.push(tokio::spawn(async move {
                 let run: Result<()> = async {
                     loop {
-                        let n = stream.read_u32().await? as usize;
+                        let n = timeout(LANE_IO_TIMEOUT, stream.read_u32()).await?? as usize;
                         ensure!(
                             (MIN_PAYLOAD..=crate::transfer::MAX_CHUNK).contains(&n),
                             "Invalid lane frame"
                         );
                         let mut data = buffers.take(n);
-                        stream.read_exact(&mut data).await?;
-                        // Full-size frames cannot be compressed. Hash them on the
-                        // lane so the ordered writer can keep draining other lanes.
-                        let digest = (n == crate::transfer::MAX_CHUNK).then(|| blake3::hash(&data));
+                        timeout(LANE_FRAME_TIMEOUT, stream.read_exact(&mut data)).await??;
+                        // Full-size frames cannot be compressed. Hash them off the
+                        // Tokio worker threads so the ordered writer keeps draining.
+                        let (data, digest) = if n == crate::transfer::MAX_CHUNK {
+                            tokio::task::spawn_blocking(move || {
+                                let digest = blake3::hash(&data);
+                                (data, Some(digest))
+                            })
+                            .await?
+                        } else {
+                            (data, None)
+                        };
                         if tx
                             .send(Frame {
                                 bytes: data,

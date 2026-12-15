@@ -1,6 +1,0 @@
-# Rune's renderer/layout recurses deeply in debug builds on Windows; the
-# default 1 MiB main-thread stack overflows (headless `--snap` included).
-# winit requires the event loop on the main thread, so raise the stack via
-# the linker instead of spawning a big-stack thread.
-[target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "link-arg=/STACK:67108864"]

@@ -1,17 +1,20 @@
 use crate::direct;
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    net::SocketAddrV4,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
+};
 use tethr::{
     adapters::{Adapter, LinkKind},
     identity::Identity,
     network::{ComparedDecision, OfferDecision, Peer, Server},
     transfer::{self, Conflict, Manifest},
 };
-use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    net::SocketAddrV4,
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
-};
 use tokio::sync::oneshot;
+
+static NEXT_SERVER_GEN: AtomicU64 = AtomicU64::new(1);
 
 pub struct DiscoveredPeer {
     pub name: String,
@@ -27,6 +30,7 @@ pub struct PairingRequest {
 
 pub enum OfferChannel {
     Initial(oneshot::Sender<OfferDecision>),
+    Comparing { dir: PathBuf, started: Instant },
     Compared(oneshot::Sender<ComparedDecision>),
 }
 
@@ -34,6 +38,7 @@ impl OfferChannel {
     pub fn is_closed(&self) -> bool {
         match self {
             Self::Initial(tx) => tx.is_closed(),
+            Self::Comparing { started, .. } => started.elapsed() > Duration::from_secs(120),
             Self::Compared(tx) => tx.is_closed(),
         }
     }
@@ -47,29 +52,36 @@ pub struct Offer {
     pub overrides: transfer::Overrides,
     pub review_page: usize,
     pub compared: Option<transfer::Comparison>,
+    pub compared_dir: Option<PathBuf>,
 }
 
 impl Offer {
     pub fn respond(self, accept: bool, dir: PathBuf) {
+        let overrides = if self.compared_dir.as_ref() == Some(&dir) {
+            self.overrides
+        } else {
+            HashMap::new()
+        };
         match self.channel {
             OfferChannel::Initial(tx) => {
                 let decision = if accept {
                     OfferDecision::Accept {
                         dir,
                         policy: self.policy,
-                        overrides: self.overrides,
+                        overrides,
                     }
                 } else {
                     OfferDecision::Decline
                 };
                 let _ = tx.send(decision);
             }
+            OfferChannel::Comparing { .. } => {}
             OfferChannel::Compared(tx) => {
                 let decision = if accept {
                     ComparedDecision::Accept {
                         dir,
                         policy: self.policy,
-                        overrides: self.overrides,
+                        overrides,
                     }
                 } else {
                     ComparedDecision::Decline
@@ -79,9 +91,35 @@ impl Offer {
         }
     }
 
-    pub fn request_compare(self, dir: PathBuf) {
-        if let OfferChannel::Initial(tx) = self.channel {
+    pub fn decline(self) {
+        match self.channel {
+            OfferChannel::Initial(tx) => {
+                let _ = tx.send(OfferDecision::Decline);
+            }
+            OfferChannel::Comparing { .. } => {}
+            OfferChannel::Compared(tx) => {
+                let _ = tx.send(ComparedDecision::Decline);
+            }
+        }
+    }
+
+    /// Transition an initial offer into `Comparing` in place and notify the network task.
+    pub fn begin_compare(&mut self, dir: PathBuf) -> bool {
+        if !matches!(self.channel, OfferChannel::Initial(_)) {
+            return false;
+        }
+        let prev = std::mem::replace(
+            &mut self.channel,
+            OfferChannel::Comparing {
+                dir: dir.clone(),
+                started: Instant::now(),
+            },
+        );
+        if let OfferChannel::Initial(tx) = prev {
             let _ = tx.send(OfferDecision::Compare { dir });
+            true
+        } else {
+            false
         }
     }
 }
@@ -90,9 +128,11 @@ impl Offer {
 /// Dropping `ActiveServer` atomically tears down the server, its Tokio runtime,
 /// its optional WinRT Wi-Fi Direct session, and every peer/offer/pairing handle.
 pub struct ActiveServer {
+    pub generation: u64,
     pub server: Server,
     pub adapter: Adapter,
     pub port: u16,
+    pub name: String,
     pub ready: bool,
     pub started_at: Instant,
     pub _direct_session: Option<direct::Session>,
@@ -102,6 +142,9 @@ pub struct ActiveServer {
     pub selected_peer: usize,
     pub pair_attempt: Option<Instant>,
     pub last_auto_attempted: Option<SocketAddrV4>,
+    pub declined_peers: HashSet<SocketAddrV4>,
+    pub forgotten_peers: HashSet<String>,
+    pub declined_compares: Vec<(String, usize, u64)>,
     pub pairing: VecDeque<PairingRequest>,
     pub offers: VecDeque<Offer>,
 }
@@ -120,12 +163,14 @@ impl ActiveServer {
             "Windows profile unavailable. This key expires at sign-out. Confirm each pairing and transfer."
                 .to_owned()
         });
-        let server = Server::start(adapter.clone(), port, name, id, trusted)?;
+        let server = Server::start(adapter.clone(), port, name.clone(), id, trusted)?;
         Ok((
             Self {
+                generation: NEXT_SERVER_GEN.fetch_add(1, Ordering::Relaxed),
                 server,
                 adapter,
                 port,
+                name,
                 ready: false,
                 started_at: Instant::now(),
                 _direct_session: direct_session,
@@ -135,6 +180,9 @@ impl ActiveServer {
                 selected_peer: 0,
                 pair_attempt: None,
                 last_auto_attempted: None,
+                declined_peers: HashSet::new(),
+                forgotten_peers: HashSet::new(),
+                declined_compares: Vec::new(),
                 pairing: VecDeque::new(),
                 offers: VecDeque::new(),
             },
@@ -151,7 +199,33 @@ impl ActiveServer {
         self.peers.get(self.selected_peer)
     }
 
-    pub fn record_found(&mut self, name: String, addr: SocketAddrV4, trusted: &HashMap<String, String>) {
+    pub fn decline_offers_for(&mut self, peer_id: &str) {
+        let mut i = 0;
+        while i < self.offers.len() {
+            if self.offers[i].peer.id == peer_id {
+                if let Some(offer) = self.offers.remove(i) {
+                    if matches!(offer.channel, OfferChannel::Comparing { .. }) {
+                        self.declined_compares.push((
+                            offer.peer.id,
+                            offer.manifest.items.len(),
+                            offer.manifest.total(),
+                        ));
+                    } else {
+                        offer.decline();
+                    }
+                }
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    pub fn record_found(
+        &mut self,
+        name: String,
+        addr: SocketAddrV4,
+        trusted: &HashMap<String, String>,
+    ) {
         if let Some(existing) = self.found.iter_mut().find(|p| p.addr == addr) {
             existing.name = name;
             existing.seen = Instant::now();
@@ -171,23 +245,37 @@ impl ActiveServer {
     /// a single peer is visible. Returns `true` if visible state changed.
     pub fn tick(&mut self) -> bool {
         let mut dirty = false;
-        if self.pairing.front().is_some_and(|p| p.reply.is_closed()) {
-            self.pairing.pop_front();
-            dirty = true;
-        }
-        if self.offers.front().is_some_and(|o| o.channel.is_closed()) {
-            self.offers.pop_front();
-            dirty = true;
-        }
+        let prev_pairing = self.pairing.len();
+        self.pairing.retain(|p| !p.reply.is_closed());
+        dirty |= self.pairing.len() != prev_pairing;
+
+        let prev_offers = self.offers.len();
+        self.offers.retain(|o| !o.channel.is_closed());
+        dirty |= self.offers.len() != prev_offers;
+
         let prev = self.found.len();
         self.found.retain(|p| p.seen.elapsed().as_secs() < 7);
-        dirty |= self.found.len() != prev;
+        if self.found.len() != prev {
+            dirty = true;
+            self.declined_peers
+                .retain(|addr| self.found.iter().any(|p| p.addr == *addr));
+            if let Some(last) = self.last_auto_attempted
+                && !self.found.iter().any(|p| p.addr == last)
+            {
+                self.last_auto_attempted = None;
+            }
+        }
         if self
             .pair_attempt
             .is_some_and(|started| started.elapsed().as_secs() > 15)
         {
             self.pair_attempt = None;
-            self.last_auto_attempted = None;
+            if self
+                .last_auto_attempted
+                .is_some_and(|addr| !self.declined_peers.contains(&addr))
+            {
+                self.last_auto_attempted = None;
+            }
             dirty = true;
         }
         if self.ready
@@ -200,6 +288,7 @@ impl ActiveServer {
             let addr = first.addr;
             if first.seen.elapsed().as_millis() > 950
                 && self.last_auto_attempted != Some(addr)
+                && !self.declined_peers.contains(&addr)
                 && self.adapter.ip < *addr.ip()
             {
                 self.last_auto_attempted = Some(addr);
@@ -259,7 +348,15 @@ impl LinkState {
         self.running().and_then(ActiveServer::current_peer)
     }
 
+    pub fn pairing(&self) -> Option<&PairingRequest> {
+        self.running().and_then(|s| s.pairing.front())
+    }
+
     pub fn has_modal(&self) -> bool {
+        self.pairing().is_some()
+    }
+
+    pub fn has_pending_interaction(&self) -> bool {
         self.running()
             .is_some_and(|s| !s.pairing.is_empty() || !s.offers.is_empty())
     }

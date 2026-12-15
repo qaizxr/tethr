@@ -8,7 +8,7 @@ Tethr is a local transfer application for Windows x64. Both laptops run the same
 
 ## First transfer
 
-1. Run Tethr.exe on both computers. For an optional per-user install, extract the full ZIP and open Install.cmd. It copies the executable into the user's Programs directory and creates a Start menu shortcut.
+1. Run Tethr.exe on both computers. The ZIP contains only Tethr.exe; run it directly or copy it anywhere (for example into `%LOCALAPPDATA%\Programs\Tethr` and create a shortcut) if you want it installed per-user.
 2. Connect the laptops with Ethernet. For a direct USB-C connection, use computers and a cable that support USB4 or compatible Thunderbolt networking. Windows must expose an IPv4 network adapter. A USB-C charging cable alone is insufficient. A pair of USB-to-Ethernet adapters is another option.
 3. Choose the same connection tile on both computers. Selecting an available tile starts the server. Use Wi-Fi only on a trusted network. If Windows asks for firewall access, allow Tethr on that network.
 4. Select a nearby laptop. If discovery takes too long, choose **Connect using IP** on one laptop and enter the address and port displayed on the other laptop’s search screen. Both devices need to be on the same subnet. Automatic discovery uses the same port on both laptops, by default TCP and UDP 47321.
@@ -16,7 +16,7 @@ Tethr is a local transfer application for Windows x64. Both laptops run the same
 6. On the receiving laptop, review the offer and destination, choose a conflict policy and click **Accept**. **Receive files** shows the save location while you wait. The default policy keeps both copies. Compare calculates BLAKE3 hashes for conflicts and shows relative modification times. Use the individual choice buttons to override the shared policy.
 7. Open **Transfers** for progress or **History** to review and retry. Closing the window during an active transfer hides it in the Windows tray. Click the Tethr tray icon to restore it.
 
-Use Ctrl + , for Settings, Ctrl + H for History and Ctrl + T for Transfers. Settings includes search and saves valid changes automatically. Under Appearance you can choose the system theme or reduce motion.
+Use Ctrl + , for Settings, Ctrl + H for History and Ctrl + T for Transfers. Settings includes search and saves valid changes automatically, including the reduce-motion option.
 
 ## Wi-Fi Direct
 
@@ -45,15 +45,14 @@ Progress counts file data transferred during this attempt. Skipped files and ver
 
 Run `cargo test --release --test loopback file_throughput -- --ignored --nocapture` to time five encrypted 128 MiB transfers on one PC. Each sample includes connection setup, file I/O and verification. Compare medians using the same build profile. To measure the physical link, send the same large file between two PCs over each adapter and time through verification.
 
-This build is a local preview. Validate it with copies of important files. Physical laptop-to-laptop performance, very large transfers, low-space recovery, firewall profiles and sleep/wake behaviour need hardware testing. The custom protocol has no independent security audit. The installer and application are unsigned. Metadata preservation covers modification time to the second and the hidden flag. Links and junctions are skipped. One selection is limited to 200,000 items and 32 MiB of serialized metadata.
+This build is a local preview. Validate it with copies of important files. Physical laptop-to-laptop performance, very large transfers, low-space recovery, firewall profiles and sleep/wake behaviour need hardware testing. The custom protocol has no independent security audit. The application is unsigned. Metadata preservation covers modification time to the second and the hidden flag. Links and junctions are skipped. One selection is limited to 200,000 items and 32 MiB of serialized metadata.
 
 ## Development
 
 Use Windows x64 with Rust stable, the Visual Studio C++ build tools and a Windows SDK.
 
 - `cargo run --release` launches the application.
-- `target\debug\tethr.exe --snap out.png --scene settings` renders a headless snapshot for design checks. Use `search`, `manual`, `nearby`, `pairing`, `offer`, `progress`, or `activity` to preview stages of a transfer with sample data. See [src/scenes.rs](src/scenes.rs) for all scenes.
-- `cargo test --all-targets` runs the Rune headless-runtime and encrypted loopback tests.
+- `cargo test --all-targets` runs the GPUI UI tests and encrypted loopback transport tests.
 - `packaging/Build.ps1` builds the portable binary and ZIP.
 
 See [DESIGN.md](DESIGN.md) for the agreed product goals and test plan. Windows describes the supported USB link in [USB4 interdomain connections](https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/usb4-interdomain-connections). TLS session binding uses the exporter described in [RFC 9266](https://www.rfc-editor.org/rfc/rfc9266.html).

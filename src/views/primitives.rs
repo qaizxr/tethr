@@ -1,562 +1,659 @@
 use crate::{
     app::{Action, Desktop},
-    art::{DOWNLOAD, FOLDER, glyph},
+    art::{CHECK, CHEVRON_RIGHT, DOWNLOAD, FILE, FOLDER, GAUGE, Icon, LOADER, UPLOAD, glyph},
 };
-use rune::{Color, El, Icon, TextStyle, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, TextInput};
-use std::time::Instant;
-use tethr::network::Peer;
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, AnyView, App, Context, Div, ElementId, FontWeight,
+    Hsla, SharedString, Stateful, Transformation, Window, div, prelude::*, px,
+};
+use std::time::Duration;
+use tethr::{
+    components::controls::{
+        self, BadgeVariant, ButtonVariant, CalloutTone, bar_chart, divider, tooltip_bubble,
+    },
+    network::Peer,
+    theme::{self, MONO_FONT, Palette},
+};
 
-pub struct Ui<'a> {
-    pub s: &'a Desktop,
-    pub k: &'static Kit,
-    pub dark: bool,
+pub struct View<'a, 'b> {
+    pub d: &'a Desktop,
+    pub cx: &'a mut Context<'b, Desktop>,
+    pub p: Palette,
+    pub inert: bool,
+    /// Spacious size tier (viewport height ≥ 850px): larger hero cards/art.
+    pub tall: bool,
 }
 
-pub fn txt(s: impl Into<String>, style: TextStyle, color: Color) -> El {
-    text(s.into()).font(style).color(color)
+pub fn col() -> Div {
+    div().flex().flex_col()
 }
 
-impl<'a> Ui<'a> {
-    pub fn page_title(&self, s: impl Into<String>) -> El {
-        txt(
-            s,
-            TextStyle::new(18.0, 530.0).lh(24.0).tracking(-0.2),
-            self.k.c.text_base,
-        )
+pub fn row() -> Div {
+    div().flex().items_center()
+}
+
+pub fn hint_tooltip(label: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let label = label.into();
+    move |_, cx| {
+        let label = label.clone();
+        cx.new(move |_| TooltipView(label)).into()
+    }
+}
+
+struct TooltipView(SharedString);
+
+impl gpui::Render for TooltipView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        tooltip_bubble(self.0.clone(), theme::current(cx))
+    }
+}
+
+pub fn txt(s: impl Into<SharedString>, size_px: f32, weight: f32, line: f32, color: Hsla) -> Div {
+    div()
+        .text_size(px(size_px))
+        .line_height(px(line))
+        .font_weight(FontWeight(weight))
+        .text_color(color)
+        .child(s.into())
+}
+
+impl View<'_, '_> {
+    pub fn maybe_animate<E: IntoElement + 'static>(
+        &self,
+        el: E,
+        id: impl Into<ElementId>,
+        animation: Animation,
+        apply: impl Fn(E, f32) -> E + 'static,
+    ) -> AnyElement {
+        if self.d.prefs.reduce_motion {
+            el.into_any_element()
+        } else {
+            el.with_animation(id, animation, apply).into_any_element()
+        }
     }
 
-    pub fn title(&self, s: impl Into<String>) -> El {
-        txt(s, self.k.ty.body_medium, self.k.c.text_base)
+    pub fn click(&self, id: impl Into<ElementId>, action: Action) -> Stateful<Div> {
+        let p = self.p;
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .focusable()
+            .tab_stop(!self.inert)
+            .focus_visible(move |s| s.border_1().border_color(p.border_focus))
+            .on_click(self.cx.listener(move |this, _, w, cx| {
+                this.act(action.clone(), w, cx);
+            }))
     }
 
-    pub fn label(&self, s: impl Into<String>) -> El {
-        txt(s, self.k.ty.ui_medium, self.k.c.text_base)
+    pub fn page_title(&self, s: impl Into<SharedString>) -> Div {
+        txt(s, 18., 530., 24., self.p.text_base)
     }
 
-    pub fn sub(&self, s: impl Into<String>) -> El {
-        txt(s, self.k.ty.ui, self.k.c.text_muted)
+    pub fn title(&self, s: impl Into<SharedString>) -> Div {
+        txt(s, 14., 500., 21., self.p.text_base)
     }
 
-    pub fn metric(&self, s: impl Into<String>) -> El {
-        txt(
-            s,
-            TextStyle::new(16.0, 560.0)
-                .lh(20.0)
-                .tracking(-0.15)
-                .features("'tnum' 1"),
-            self.k.c.text_base,
-        )
+    pub fn label(&self, s: impl Into<SharedString>) -> Div {
+        txt(s, 13., 530., 20., self.p.text_base)
     }
 
-    pub fn metric_large(&self, s: impl Into<String>) -> El {
-        txt(
-            s,
-            TextStyle::new(20.0, 560.0)
-                .lh(24.0)
-                .tracking(-0.2)
-                .features("'tnum' 1"),
-            self.k.c.text_base,
-        )
+    pub fn sub(&self, s: impl Into<SharedString>) -> Div {
+        txt(s, 13., 440., 20., self.p.text_muted)
     }
 
-    pub fn num_sub(&self, s: impl Into<String>) -> El {
-        txt(s, self.k.ty.ui.features("'tnum' 1"), self.k.c.text_muted)
+    pub fn xsmall(&self, s: impl Into<SharedString>, color: Hsla) -> Div {
+        txt(s, 12., 400., 18., color)
     }
 
-    pub fn mono_addr(&self, s: impl Into<String>) -> El {
-        txt(
-            s,
-            TextStyle::new(13.0, 500.0).mono().lh(18.0),
-            self.k.c.text_base,
-        )
+    pub fn metric(&self, s: impl Into<SharedString>) -> Div {
+        txt(s, 16., 560., 20., self.p.text_base)
     }
 
-    pub fn panel(&self) -> El {
-        col()
-            .fill(self.k.c.layer_01)
-            .radius(self.k.radius.lg)
-            .border(0.5, self.k.c.border_muted)
+    pub fn num_sub(&self, s: impl Into<SharedString>) -> Div {
+        txt(s, 13., 440., 20., self.p.text_muted)
     }
 
-    pub fn card(&self) -> El {
-        self.panel().padding(16.0).gap(12.0)
+    pub fn mono_addr(&self, s: impl Into<SharedString>) -> Div {
+        div()
+            .font_family(MONO_FONT)
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .font_weight(FontWeight(500.))
+            .text_color(self.p.text_base)
+            .whitespace_nowrap()
+            .flex_shrink_0()
+            .child(s.into())
     }
 
-    pub fn prompt_card(&self, icon: &'static Icon, title: &'static str) -> El {
+    pub fn truncated_path(
+        &self,
+        id: impl Into<ElementId>,
+        path: impl Into<SharedString>,
+        subtle: bool,
+    ) -> Stateful<Div> {
+        let path = path.into();
+        let tip = path.clone();
+        let el = if subtle {
+            self.xsmall(path, self.p.text_muted)
+        } else {
+            self.label(path)
+        };
+        el.id(id).min_w_0().truncate().tooltip(hint_tooltip(tip))
+    }
+
+    pub fn panel(&self) -> Div {
+        col().bg(self.p.layer_01).rounded(px(8.))
+    }
+
+    pub fn card(&self) -> Div {
+        self.panel().p(px(16.)).gap(px(12.))
+    }
+
+    pub fn prompt_card(&self, icon: Icon, title: &'static str) -> Div {
         self.card()
             .items_center()
-            .py(44.0)
-            .child(glyph(icon, 32.0, self.k.c.icon_muted))
-            .child(self.label(title))
+            .py(px(44.))
+            .child(glyph(icon, 32., self.p.icon_muted))
+            .child(self.label(title).text_center())
     }
 
-    pub fn symbol(&self, icon: &'static Icon) -> El {
-        el().size(36.0, 36.0)
-            .fill(self.k.c.layer_02)
-            .radius(self.k.radius.md)
-            .border(0.5, self.k.c.border_muted)
-            .center()
-            .child(glyph(icon, 18.0, self.k.c.icon_base))
+    pub fn symbol(&self, icon: Icon) -> Div {
+        div()
+            .size(px(36.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(self.p.layer_02)
+            .rounded(px(6.))
+            .child(glyph(icon, 18., self.p.icon_base))
     }
 
-    pub fn divider(&self) -> El {
-        rune_kit::Divider::horizontal().build(self.k)
+    pub fn divider(&self) -> Div {
+        divider(self.p)
     }
 
-    pub fn warning(&self, message: impl Into<String>) -> El {
-        rune_kit::Callout::warning()
-            .description(message)
-            .build(self.k)
+    pub fn warning(&self, message: impl Into<SharedString>) -> Div {
+        controls::callout(
+            CalloutTone::Warning,
+            false,
+            None,
+            None,
+            Some(message.into()),
+            None,
+            None,
+            self.p,
+        )
     }
 
-    pub fn busy(&self, status: impl Into<String>) -> El {
+    pub fn loader(&self, id: impl Into<ElementId>, size_px: f32) -> AnyElement {
+        let spinner = glyph(LOADER, size_px, self.p.icon_muted);
+        if self.d.prefs.reduce_motion {
+            spinner.into_any_element()
+        } else {
+            spinner
+                .with_animation(
+                    id,
+                    Animation::new(Duration::from_millis(900)).repeat(),
+                    |el, delta| {
+                        el.with_transformation(Transformation::rotate(gpui::percentage(delta)))
+                    },
+                )
+                .into_any_element()
+        }
+    }
+
+    pub fn busy(&self, id: impl Into<ElementId>, status: impl Into<SharedString>) -> Div {
         row()
-            .gap(8.0)
-            .center_y()
-            .child(
-                rune_kit::Loader::new()
-                    .size(16.0)
-                    .color(self.k.c.icon_muted)
-                    .essential(true)
-                    .build(self.k),
-            )
+            .gap(px(8.))
+            .child(self.loader(id, 16.))
             .child(self.label(status))
     }
 
-    pub fn back(&self, label: &'static str, action: Action) -> El {
-        self.link(label, Some(crate::art::BACK), action).ml(-10.0)
-    }
-
-    pub fn section(&self, name: impl Into<String>) -> El {
-        txt(name, self.k.ty.text_xsmall_medium, self.k.c.text_muted)
+    pub fn section(&self, name: impl Into<SharedString>) -> Div {
+        txt(name, 12., 500., 18., self.p.text_muted)
     }
 
     pub fn action_card(
         &self,
-        key: &'static str,
-        icon: &'static Icon,
+        id: &'static str,
+        icon: Icon,
         title: &'static str,
-        description: impl Into<String>,
-        status: Option<El>,
+        description: impl Into<SharedString>,
+        status: Option<AnyElement>,
         action: Action,
-    ) -> El {
-        let description = description.into();
+    ) -> Stateful<Div> {
+        let p = self.p;
         let header = row()
             .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(glyph(icon, 18.0, self.k.c.icon_base))
-            .child(self.label(title).grow(1.0))
+            .gap(px(10.))
+            .child(glyph(icon, 22., p.icon_base))
+            .child(self.label(title).flex_1().min_w_0().truncate())
             .children(status)
-            .child(
-                glyph(&crate::art::CHEVRON_RIGHT, 16.0, self.k.c.icon_muted)
-                    .group_color(self.k.c.icon_base),
-            );
-        let card = self
-            .card()
-            .key(key)
-            .role("button")
-            .label(title)
-            .focusable(true)
-            .press_on_return()
-            .hover_group()
-            .grow(1.0)
-            .min_w(0.0)
+            .child(glyph(CHEVRON_RIGHT, 16., p.icon_muted));
+
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .p(px(20.))
+            .gap(px(12.))
+            .bg(p.layer_01)
+            .rounded(px(8.))
+            .cursor_pointer()
+            .focusable()
+            .tab_stop(!self.inert)
+            .focus_visible(move |s| s.border_1().border_color(p.border_focus))
+            .hover(move |s| s.bg(p.layer_02))
+            .active(move |s| s.bg(p.pressed))
+            .on_click(self.cx.listener(move |this, _, w, cx| {
+                this.act(action.clone(), w, cx);
+            }))
             .child(header)
-            .child(self.sub(description).w_full().wrap())
-            .on_press(move |s: &mut Desktop, tx: &mut Tx| s.act(action.clone(), tx));
-        self.k.focus_ring(
-            self.k
-                .interactive_with(card, self.k.c.layer_02, self.k.c.pressed),
-            2.0,
-            2.0,
-        )
+            .child(self.sub(description).w_full())
     }
 
     pub fn button(
         &self,
-        label: impl Into<String>,
-        icon: Option<&'static Icon>,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        icon: Option<Icon>,
         action: Action,
         primary: bool,
-    ) -> El {
-        self.button_styled(label, icon, action, primary, false)
+    ) -> Stateful<Div> {
+        self.button_styled(
+            id,
+            label,
+            icon,
+            action,
+            if primary {
+                ButtonVariant::Contrast
+            } else {
+                ButtonVariant::Neutral
+            },
+        )
     }
 
     pub fn danger_button(
         &self,
-        label: impl Into<String>,
-        icon: Option<&'static Icon>,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        icon: Option<Icon>,
         action: Action,
-    ) -> El {
-        self.button_styled(label, icon, action, false, true)
+    ) -> Stateful<Div> {
+        self.button_styled(id, label, icon, action, ButtonVariant::Danger)
+    }
+
+    pub fn link(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        icon: Option<Icon>,
+        action: Action,
+    ) -> Stateful<Div> {
+        self.button_styled(id, label, icon, action, ButtonVariant::Ghost)
     }
 
     fn button_styled(
         &self,
-        label: impl Into<String>,
-        icon: Option<&'static Icon>,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        icon: Option<Icon>,
         action: Action,
-        primary: bool,
-        danger: bool,
-    ) -> El {
-        let variant = if primary {
-            ButtonVariant::Contrast
-        } else if danger {
-            ButtonVariant::Danger
-        } else {
-            ButtonVariant::Neutral
-        };
-        let mut b =
-            Button::new(label)
-                .variant(variant)
-                .on_press(move |s: &mut Desktop, tx: &mut Tx| {
-                    let action = action.clone();
-                    s.act(action, tx)
-                });
-        if let Some(icon) = icon {
-            b = b.icon(icon);
+        variant: ButtonVariant,
+    ) -> Stateful<Div> {
+        let label = label.into();
+        let mut el = controls::button(id, "", variant, self.p)
+            .tab_stop(!self.inert)
+            .on_click(self.cx.listener(move |this, _, w, cx| {
+                this.act(action.clone(), w, cx);
+            }));
+        if let Some(d) = icon {
+            el = el.child(glyph(d, 15., controls::button_foreground(variant, self.p)));
         }
-        b.build(self.k)
+        if !label.is_empty() {
+            el = el.child(label);
+        }
+        el
     }
 
-    /// Ghost text+icon action (back, dismiss-adjacent links, toolbar text buttons).
-    pub fn link(
+    pub fn icon_button(
         &self,
-        label: impl Into<String>,
-        icon: Option<&'static Icon>,
+        id: impl Into<ElementId>,
+        icon: Icon,
         action: Action,
-    ) -> El {
-        let mut b = Button::new(label).variant(ButtonVariant::Ghost).on_press(
-            move |s: &mut Desktop, tx: &mut Tx| {
-                let action = action.clone();
-                s.act(action, tx)
-            },
-        );
-        if let Some(icon) = icon {
-            b = b.icon(icon);
-        }
-        b.build(self.k)
+        help: impl Into<SharedString>,
+    ) -> Stateful<Div> {
+        let help: SharedString = help.into();
+        controls::icon_button(id, self.p)
+            .tab_stop(!self.inert)
+            .tooltip(hint_tooltip(help))
+            .on_click(self.cx.listener(move |this, _, w, cx| {
+                this.act(action.clone(), w, cx);
+            }))
+            .child(glyph(icon, 16., self.p.icon_muted))
     }
 
-    pub fn icon_button(&self, icon: &'static Icon, action: Action, help: impl Into<String>) -> El {
-        IconButton::new(icon)
-            .variant(IconButtonVariant::Ghost)
-            .help(help)
-            .on_press(move |s: &mut Desktop, tx: &mut Tx| {
-                let action = action.clone();
-                s.act(action, tx)
-            })
-            .build(self.k)
-    }
-
-    /// OpenCode's navigation tabs sit directly on the page. Only the active
-    /// tab gets a surface. Inline preference choices keep Rune's shared track.
+    /// OpenCode-style page tabs sitting directly on the page; only the active tab gets a surface.
     pub fn page_tabs(
         &self,
         key: &'static str,
-        name: &'static str,
-        options: impl IntoIterator<Item = (&'static str, Option<&'static Icon>, bool, Action)>,
-    ) -> El {
-        use rune_kit::headless::{TabItem, Tabs};
-
-        let k = self.k;
-        let mut tabs = Tabs::new(key)
-            .label(name)
-            .tablist(row().key(key).gap(6.0).center_y());
-        let mut actions = Vec::new();
+        options: impl IntoIterator<Item = (&'static str, Option<Icon>, bool, Action)>,
+    ) -> Div {
+        let p = self.p;
+        let mut bar = row().flex_wrap().gap(px(6.));
         for (title, icon, active, action) in options {
-            let ink = if active {
-                k.c.text_base
+            let tab_id = format!("{key}-{title}");
+            let selector = tab_id.clone();
+            let ink = if active { p.text_base } else { p.text_muted };
+            let mut tab = div()
+                .id(SharedString::from(tab_id.clone()))
+                .group(tab_id.clone())
+                .debug_selector(move || selector.clone())
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .h(px(if icon.is_some() { 28. } else { 26. }))
+                .px(px(10.))
+                .gap(px(6.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .focusable()
+                .tab_stop(!self.inert)
+                .focus_visible(move |s| s.border_1().border_color(p.border_focus))
+                .text_size(px(13.))
+                .line_height(px(16.))
+                // Constant weight: bolding the active tab shifts layout.
+                .font_weight(FontWeight(440.))
+                .text_color(ink)
+                .whitespace_nowrap()
+                .on_click(self.cx.listener(move |this, _, w, cx| {
+                    this.act(action.clone(), w, cx);
+                }));
+            if let Some(d) = icon {
+                let mut g = glyph(d, 15., ink);
+                if !active {
+                    g = g.group_hover(tab_id.clone(), move |s| s.text_color(p.text_base));
+                }
+                tab = tab.child(g);
+            }
+            tab = tab.child(title);
+            tab = if active {
+                tab.bg(p.layer_03)
             } else {
-                k.c.text_muted
+                tab.hover(move |s| s.bg(p.layer_01).text_color(p.text_base))
+                    .active(move |s| s.bg(p.pressed))
             };
-            let mut tab = row()
-                .key(format!("{key}-{title}"))
-                .h(k.text_size(if icon.is_some() { 28.0 } else { 24.0 }))
-                .px(8.0)
-                .gap(8.0)
-                .center()
-                .radius(k.radius.md)
-                .hover_group();
-            if let Some(icon) = icon {
-                tab = tab.child(glyph(icon, k.text_size(16.0), ink).group_color(k.c.text_base));
-            }
-            tab = tab.child(txt(title, k.ty.ui_compact, ink).group_color(k.c.text_base));
-            if active {
-                tabs = tabs.selected(actions.len());
-                tab = tab.fill(k.c.layer_03).border(0.5, k.c.border_muted);
-            } else {
-                tab = k.interactive_with(tab, k.c.layer_01, k.c.pressed);
-            }
-            tabs = tabs.tab(TabItem::new(title, title).trigger(k.focus_ring(tab, 2.0, 0.0)));
-            actions.push(action);
+            bar = bar.child(tab);
         }
-        tabs.on_select_tx(move |s: &mut Desktop, i, _, tx| s.act(actions[i].clone(), tx))
-            .build_tablist()
+        bar
     }
 
-    pub fn segmented<F>(&self, labels: &[&str], selected: Option<usize>, pick: F) -> El
-    where
-        F: Fn(&mut Desktop, usize, &mut Tx) + Clone + 'static,
-    {
-        rune_kit::SegmentedControl::new(labels, selected)
-            .fit()
-            .on_pick(pick)
-            .build(self.k)
+    pub fn segmented(
+        &self,
+        key: impl Into<SharedString>,
+        options: Vec<(String, bool, Action)>,
+        fit: bool,
+    ) -> Div {
+        let key: SharedString = key.into();
+        let mut track = controls::segmented_track(fit, self.p);
+        for (i, (label, selected, action)) in options.into_iter().enumerate() {
+            track = track.child(
+                controls::segment_item((key.clone(), i), label, selected, fit, self.p)
+                    .tab_stop(!self.inert)
+                    .on_click(self.cx.listener(move |this, _, w, cx| {
+                        this.act(action.clone(), w, cx);
+                    })),
+            );
+        }
+        track
     }
 
     pub fn policy_picker(
         &self,
+        key: impl Into<SharedString>,
         choice: tethr::transfer::Conflict,
-        action: impl Fn(tethr::transfer::Conflict) -> Action + Clone + 'static,
-    ) -> El {
+        make_action: impl Fn(tethr::transfer::Conflict) -> Action,
+    ) -> Div {
         use tethr::transfer::Conflict;
         let policies = [Conflict::KeepBoth, Conflict::Skip, Conflict::Replace];
-        let selected = policies.iter().position(|p| *p == choice);
-        self.segmented(
-            &policies.map(super::format::policy),
-            selected,
-            move |s, i, tx| s.act(action(policies[i]), tx),
-        )
+        let options = policies
+            .into_iter()
+            .map(|pol| {
+                (
+                    super::format::policy(pol).to_owned(),
+                    pol == choice,
+                    make_action(pol),
+                )
+            })
+            .collect();
+        self.segmented(key, options, true)
     }
 
-    fn search_input(&self, edit: &rune::TextEdit, label: &'static str) -> TextInput {
-        let mut field = TextInput::new(edit);
-        if !edit.text.is_empty() {
-            field = field.clear_button();
-        }
-        field
-            .placeholder(label)
-            .leading_icon(&crate::art::MAGNIFYING_GLASS)
-            .width(Some(220.0))
-            .label(label)
-    }
-
-    pub fn search_field(&self) -> El {
-        self.search_input(&self.s.search, "Search settings")
-            .on_edit(|s: &mut Desktop| &mut s.search)
-            .build(self.k)
-            .key("settings-search")
-    }
-
-    pub fn history_field(&self) -> El {
-        self.search_input(&self.s.history_search, "Search history")
-            .on_edit(|s: &mut Desktop| &mut s.history_search)
-            .build(self.k)
-            .key("history-search")
-    }
-
-    pub fn manual_field(&self) -> El {
-        TextInput::new(&self.s.manual)
-            .placeholder(format!(
-                "192.168.1.24:{}",
-                self.s.link.running().map_or(self.s.prefs.port, |a| a.port)
-            ))
-            .label("IP address")
-            .width(None)
-            .on_edit(|s: &mut Desktop| &mut s.manual)
-            .on_submit(|s: &mut Desktop, tx: &mut Tx| s.act(Action::Manual, tx))
-            .build(self.k)
-            .key("manual-address")
-    }
-
-    pub fn device_field(&self) -> El {
-        TextInput::new(&self.s.device)
-            .placeholder("Device name")
-            .label("Device name")
-            .width(None)
-            .on_edit(|s: &mut Desktop| &mut s.device)
-            .on_change(|s: &mut Desktop, _| s.edits = Some(Instant::now()))
-            .build(self.k)
-            .key("device-name")
-    }
-
-    pub fn port_field(&self) -> El {
-        TextInput::new(&self.s.port)
-            .placeholder("47321")
-            .label("Server port")
-            .width(None)
-            .on_edit(|s: &mut Desktop| &mut s.port)
-            .on_change(|s: &mut Desktop, _| s.edits = Some(Instant::now()))
-            .build(self.k)
-            .key("server-port")
-    }
-
-    pub fn media_row(&self, leading: El, title: String, subtitle: String, trailing: El) -> El {
+    pub fn media_row(
+        &self,
+        leading: impl IntoElement,
+        title: impl Into<SharedString>,
+        subtitle: impl Into<SharedString>,
+        trailing: impl IntoElement,
+    ) -> Div {
+        let title = title.into();
+        let subtitle = subtitle.into();
         row()
             .w_full()
-            .gap(12.0)
-            .center_y()
+            .gap(px(12.))
             .child(leading)
             .child(
                 col()
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0)
-                    .gap(3.0)
-                    .child(self.label(title.clone()).truncate().help(title))
-                    .child(self.sub(subtitle.clone()).truncate().help(subtitle)),
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(self.label(title).truncate())
+                    .child(self.sub(subtitle).truncate()),
             )
-            .child(trailing)
+            .child(div().flex_shrink_0().child(trailing))
     }
 
-    pub fn status_pill(&self, complete: bool) -> El {
-        use rune_kit::{Badge, BadgeVariant};
+    pub fn status_pill(&self, complete: bool) -> Div {
         if complete {
-            Badge::new("Complete").variant(BadgeVariant::Success)
+            controls::badge("Complete", BadgeVariant::Success, self.p)
         } else {
-            Badge::new("Interrupted").variant(BadgeVariant::Warning)
+            controls::badge("Interrupted", BadgeVariant::Warning, self.p)
         }
-        .build(self.k)
     }
 
-    pub fn empty_state(&self, icon: &'static Icon, title: &str, description: &str) -> El {
+    pub fn empty_state(&self, icon: Icon, title: &str, description: &str) -> Div {
         col()
             .w_full()
-            .py(64.0)
-            .center()
-            .gap(8.0)
-            .child(self.panel().size(48.0, 48.0).center().child(glyph(
-                icon,
-                22.0,
-                self.k.c.icon_muted,
-            )))
-            .child(self.label(title.to_owned()))
-            .child(self.sub(description.to_owned()))
+            .py(px(64.))
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .child(
+                self.panel()
+                    .size(px(48.))
+                    .items_center()
+                    .justify_center()
+                    .child(glyph(icon, 22., self.p.icon_muted)),
+            )
+            .child(self.label(title.to_owned()).text_center())
+            .child(self.sub(description.to_owned()).text_center())
     }
 
-    pub fn destination(&self) -> El {
+    pub fn destination(&self) -> Div {
+        let dir_str = self.d.prefs.dir.display().to_string();
         row()
-            .gap(14.0)
-            .center_y()
-            .child(self.symbol(&FOLDER))
+            .w_full()
+            .gap(px(14.))
+            .child(self.symbol(FOLDER))
             .child(
                 col()
-                    .gap(3.0)
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0)
-                    .child(
-                        self.label(self.s.prefs.dir.display().to_string())
-                            .help(self.s.prefs.dir.display().to_string())
-                            .truncate(),
-                    )
-                    .child(self.sub(match self.s.free {
+                    .gap(px(2.))
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.truncated_path("dest-path", dir_str, false))
+                    .child(self.sub(match self.d.free {
                         Some(free) => format!("{} available", super::format::bytes(free)),
                         None => "Checking storage…".into(),
                     })),
             )
-            .child(self.button("Browse", None, Action::Destination, false))
+            .child(self.button("browse-dest", "Browse", None, Action::Destination, false))
     }
 
-    pub fn pairing_dialog(&self, peer: &Peer, code: &str) -> rune_kit::Dialog {
-        let mut digits = row().justify_center().gap(6.0).py(10.0);
+    fn dialog_frame(
+        &self,
+        id: &'static str,
+        title: impl Into<SharedString>,
+        description: impl Into<SharedString>,
+        body: Option<AnyElement>,
+        footer: Div,
+    ) -> Div {
+        let mut card = col()
+            .debug_selector(move || id.into())
+            .w(px(420.))
+            .max_w(px(460.))
+            .p(px(20.))
+            .gap(px(14.))
+            .bg(self.p.layer_01)
+            .rounded(px(10.))
+            .child(
+                col()
+                    .gap(px(4.))
+                    .child(txt(title, 15., 560., 22., self.p.text_base))
+                    .child(self.sub(description)),
+            );
+        if let Some(body) = body {
+            card = card.child(body);
+        }
+        card.child(footer)
+    }
+
+    pub fn pairing_dialog(&self, peer: &Peer, code: &str) -> Div {
+        let mut digits = row().justify_center().gap(px(6.)).py(px(8.));
         for (i, digit) in code.chars().enumerate() {
             if i == 3 {
-                digits = digits.child(el().w(8.0));
+                digits = digits.child(div().w(px(8.)));
             }
             digits = digits.child(
-                el().size(40.0, 48.0)
-                    .fill(self.k.c.layer_02)
-                    .radius(self.k.radius.md)
-                    .border(0.5, self.k.c.border_base)
-                    .center()
-                    .child(txt(
-                        digit.to_string(),
-                        TextStyle::new(22.0, 560.0).mono().lh(26.0),
-                        self.k.c.text_base,
-                    )),
+                div()
+                    .size(px(40.))
+                    .h(px(48.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(self.p.layer_02)
+                    .rounded(px(6.))
+                    .font_family(MONO_FONT)
+                    .text_size(px(22.))
+                    .line_height(px(26.))
+                    .font_weight(FontWeight(560.))
+                    .text_color(self.p.text_base)
+                    .child(digit.to_string()),
             );
         }
-        rune_kit::Dialog::new("pairing-dialog", format!("Pair with {}?", peer.name))
-            .open(true)
-            .fit()
-            .click_outside(false)
-            .close_button(false)
-            .description(format!(
+        let footer = row()
+            .justify_end()
+            .gap(px(8.))
+            .child(
+                self.button("pair-decline", "Decline", None, Action::Pair(false), false)
+                    .debug_selector(|| "pair-decline".into()),
+            )
+            .child(
+                self.button(
+                    "pair-accept",
+                    "Codes match",
+                    Some(CHECK),
+                    Action::Pair(true),
+                    true,
+                )
+                .debug_selector(|| "pair-accept".into()),
+            );
+        self.dialog_frame(
+            "pairing-dialog",
+            format!("Pair with {}?", peer.name),
+            format!(
                 "Confirm all six digits match the laptop at {}.",
                 peer.addr.ip()
-            ))
-            .child(digits)
-            .footer(
-                row()
-                    .justify_end()
-                    .gap(8.0)
-                    .child(self.button("Decline", None, Action::Pair(false), false))
-                    .child(
-                        self.button(
-                            "Codes match",
-                            Some(&crate::art::CHECK),
-                            Action::Pair(true),
-                            true,
-                        )
-                        .default_button(),
-                    ),
-            )
+            ),
+            Some(digits.into_any_element()),
+            footer,
+        )
     }
 
-    pub fn confirm_discard_dialog(&self) -> rune_kit::Dialog {
-        rune_kit::Dialog::new("discard-dialog", "Discard unfinished transfers?")
-            .open(true)
-            .fit()
-            .click_outside(false)
-            .on_close_tx(|s: &mut Desktop, tx| s.act(Action::CancelDiscard, tx))
-            .description(format!(
+    pub fn confirm_discard_dialog(&self) -> Div {
+        let footer = row()
+            .justify_end()
+            .gap(px(8.))
+            .child(
+                self.button(
+                    "cancel-discard",
+                    "Cancel",
+                    None,
+                    Action::CancelDiscard,
+                    false,
+                )
+                .debug_selector(|| "cancel-discard".into()),
+            )
+            .child(self.danger_button("confirm-discard", "Discard", None, Action::ConfirmDiscard));
+        self.dialog_frame(
+            "discard-dialog",
+            "Discard unfinished transfers?",
+            format!(
                 "Delete Tethr partial files in {}? Incomplete downloads will restart from the beginning.",
-                self.s.prefs.dir.display()
-            ))
-            .footer(
-                row().justify_end().gap(8.0)
-                    .child(self.button("Cancel", None, Action::CancelDiscard, false).key("cancel-discard"))
-                    .child(self.danger_button("Discard", None, Action::ConfirmDiscard)),
-            )
+                self.d.prefs.dir.display()
+            ),
+            None,
+            footer,
+        )
     }
 
-    pub fn clear_history_dialog(&self) -> rune_kit::Dialog {
-        rune_kit::Dialog::new("clear-history-dialog", "Clear all history?")
-            .open(true)
-            .fit()
-            .click_outside(false)
-            .on_close_tx(|s: &mut Desktop, tx| s.act(Action::Dismiss, tx))
-            .description(
-                "This removes all transfer and speed test records, including filtered entries. Your files and active transfers stay in place.",
+    pub fn clear_history_dialog(&self) -> Div {
+        let footer = row()
+            .debug_selector(|| "clear-confirmation".into())
+            .justify_end()
+            .gap(px(8.))
+            .child(
+                self.button("cancel-clear", "Cancel", None, Action::Dismiss, false)
+                    .debug_selector(|| "cancel-clear".into()),
             )
-            .footer(
-                row()
-                    .key("clear-confirmation")
-                    .justify_end()
-                    .gap(8.0)
-                    .child(
-                        self.button("Cancel", None, Action::Dismiss, false)
-                            .key("cancel-clear"),
-                    )
-                    .child(
-                        self.danger_button("Clear all history", None, Action::ClearHistory)
-                            .key("confirm-clear"),
-                    ),
-            )
+            .child(
+                self.danger_button(
+                    "confirm-clear",
+                    "Clear all history",
+                    None,
+                    Action::ClearHistory,
+                )
+                .debug_selector(|| "confirm-clear".into()),
+            );
+        self.dialog_frame(
+            "clear-history-dialog",
+            "Clear all history?",
+            "This removes all transfer and speed test records, including filtered entries. Your files and active transfers stay in place.",
+            None,
+            footer,
+        )
     }
 
-    pub fn graph(&self, id: u64, history: &[f64]) -> El {
-        let samples = &history[history.len().saturating_sub(64)..];
-        rune_kit::BarChart::new(format!("throughput-{id}"))
-            .label("Transfer speed")
-            .height(84.0)
-            .format({
-                let bits = self.s.prefs.gbits;
-                move |rate| super::format::speed(rate as f64, bits)
-            })
-            .bars(samples.iter().map(|rate| ("", *rate as f32)))
-            .build(self.k)
+    pub fn graph(&self, history: &[f64]) -> Div {
+        bar_chart(history, 84., self.p)
     }
 }
 
-pub fn transfer_icon(kind: crate::prefs::JobKind) -> &'static Icon {
+pub fn transfer_icon(kind: crate::prefs::JobKind) -> Icon {
     match kind {
-        crate::prefs::JobKind::SpeedTest => &crate::art::GAUGE,
-        crate::prefs::JobKind::Receive => &DOWNLOAD,
-        crate::prefs::JobKind::Send => &crate::art::UPLOAD,
+        crate::prefs::JobKind::SpeedTest => GAUGE,
+        crate::prefs::JobKind::Receive => DOWNLOAD,
+        crate::prefs::JobKind::Send => UPLOAD,
     }
+}
+
+pub fn item_icon(dir: bool) -> Icon {
+    if dir { FOLDER } else { FILE }
 }

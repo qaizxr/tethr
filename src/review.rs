@@ -1,8 +1,29 @@
-use tethr::transfer::Manifest;
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
+use tethr::transfer::Manifest;
+
+fn path_key(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        let normalized = raw.replace('/', "\\");
+        let stripped = normalized
+            .strip_prefix(r"\\?\")
+            .unwrap_or(normalized.as_str());
+        let trimmed = if stripped.len() > 3 {
+            stripped.trim_end_matches('\\')
+        } else {
+            stripped
+        };
+        trimmed.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        raw.into_owned()
+    }
+}
 
 pub struct Entry {
     pub folder: bool,
@@ -18,6 +39,29 @@ pub struct Selection {
     pub total: u64,
 }
 
+impl Selection {
+    /// Look up an entry by top-level relative path, falling back to
+    /// case-insensitive matching on Windows.
+    #[allow(dead_code)]
+    pub fn entry_for(&self, name: &str) -> Option<&Entry> {
+        self.entries.get(name).or_else(|| {
+            #[cfg(windows)]
+            {
+                let target = name.to_lowercase();
+                self.entries
+                    .iter()
+                    .find(|(k, _)| k.to_lowercase() == target)
+                    .map(|(_, v)| v)
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = name;
+                None
+            }
+        })
+    }
+}
+
 impl From<Manifest> for Selection {
     fn from(manifest: Manifest) -> Self {
         let mut selection = Self {
@@ -30,7 +74,7 @@ impl From<Manifest> for Selection {
             if let Some((root, _)) = item.path.split_once('/') {
                 // The scanner visits each directory before its children.
                 if let Some(entry) = selection.entries.get_mut(root) {
-                    entry.bytes += item.size;
+                    entry.bytes = entry.bytes.saturating_add(item.size);
                 }
             } else {
                 selection.entries.insert(
@@ -61,21 +105,27 @@ pub struct StagedSelection {
 
 impl StagedSelection {
     pub fn new(initial: Vec<PathBuf>) -> Self {
-        Self {
-            paths: initial,
+        let mut this = Self {
+            paths: Vec::new(),
             state: ScanState::Empty,
             next_id: 0,
-        }
+        };
+        this.append_unique(initial);
+        this
     }
 
     pub fn is_empty(&self) -> bool {
         self.paths.is_empty()
     }
 
-    pub fn append_unique(&mut self, incoming: Vec<PathBuf>) {
-        let mut seen: HashSet<_> = self.paths.iter().cloned().collect();
+    /// Append unique paths (case-insensitive & normalized on Windows), returning
+    /// how many new entries were added.
+    pub fn append_unique(&mut self, incoming: Vec<PathBuf>) -> usize {
+        let mut seen: HashSet<String> = self.paths.iter().map(|p| path_key(p)).collect();
+        let before = self.paths.len();
         self.paths
-            .extend(incoming.into_iter().filter(|p| seen.insert(p.clone())));
+            .extend(incoming.into_iter().filter(|p| seen.insert(path_key(p))));
+        self.paths.len() - before
     }
 
     pub fn remove(&mut self, index: usize) -> bool {

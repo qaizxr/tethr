@@ -1,18 +1,21 @@
-use super::{format::bytes, primitives::Ui};
+use super::{
+    format::bytes,
+    primitives::{View, col, hint_tooltip, item_icon, row},
+};
 use crate::{
     app::Action,
-    art::{CHECK, DOWNLOAD, FILE, FOLDER, glyph},
+    art::{CHECK, DOWNLOAD, glyph},
     link::{Offer, OfferChannel},
 };
-use rune::{El, col, row};
+use gpui::{Div, prelude::*, px};
 
-impl Ui<'_> {
-    pub fn inbox(&self, o: &Offer) -> El {
+impl View<'_, '_> {
+    pub fn inbox(&self, o: &Offer) -> Div {
         let count = o.manifest.items.len();
         let missing = o
             .manifest
             .total()
-            .saturating_sub(self.s.free.unwrap_or(u64::MAX));
+            .saturating_sub(self.d.free.unwrap_or(u64::MAX));
         let mut destination = self
             .card()
             .child(self.label("Save location"))
@@ -24,54 +27,61 @@ impl Ui<'_> {
             )));
         }
         let mut out = col()
-            .gap(16.0)
+            .gap(px(16.))
             .child(
                 row()
-                    .center_y()
-                    .gap(12.0)
-                    .child(self.symbol(&DOWNLOAD))
+                    .gap(px(12.))
+                    .child(self.symbol(DOWNLOAD))
                     .child(
                         col()
-                            .gap(2.0)
-                            .grow(1.0)
-                            .shrink()
-                            .min_w(0.0)
+                            .gap(px(2.))
+                            .flex_1()
+                            .min_w_0()
                             .child(self.page_title("Incoming transfer"))
-                            .child(
-                                self.sub(format!("From {}", o.peer.name))
-                                    .truncate()
-                                    .help(o.peer.name.clone()),
-                            ),
+                            .child(self.sub(format!("From {}", o.peer.name)).truncate()),
                     )
-                    .child(self.num_sub(format!(
-                        "{count} {} · {}",
-                        if count == 1 { "item" } else { "items" },
-                        bytes(o.manifest.total())
-                    ))),
+                    .child(
+                        self.num_sub(format!(
+                            "{count} {} · {}",
+                            if count == 1 { "item" } else { "items" },
+                            bytes(o.manifest.total())
+                        ))
+                        .flex_shrink_0()
+                        .whitespace_nowrap(),
+                    ),
             )
             .child(destination);
 
         let can_compare = matches!(o.channel, OfferChannel::Initial(_));
-        let mut choice_row = row()
-            .gap(8.0)
-            .center_y()
-            .child(self.policy_picker(o.policy, Action::Conflict).key("policy"));
+        let comparing = matches!(o.channel, OfferChannel::Comparing { .. });
+        let mut choice_row = row().gap(px(8.)).flex_shrink_0().child(
+            self.policy_picker("policy", o.policy, Action::Conflict)
+                .debug_selector(|| "policy".into()),
+        );
         if can_compare {
-            choice_row =
-                choice_row.child(self.button("Compare", None, Action::CompareOffer, false));
+            choice_row = choice_row.child(self.button(
+                "compare-offer",
+                "Compare",
+                None,
+                Action::CompareOffer,
+                false,
+            ));
+        } else if comparing {
+            choice_row = choice_row.child(self.busy("compare-spinner", "Comparing…"));
         }
         out = out.child(
             self.card()
                 .child(
                     row()
-                        .center_y()
                         .justify_between()
-                        .gap(12.0)
+                        .gap(px(12.))
                         .child(self.label("Existing files"))
                         .child(choice_row),
                 )
                 .child(self.sub(if can_compare {
                     "Compare files to choose how to handle each conflict."
+                } else if comparing {
+                    "Checking existing files at the save location…"
                 } else {
                     "Changing the default resets individual choices below."
                 })),
@@ -83,85 +93,87 @@ impl Ui<'_> {
         let page = o.review_page.min(pages.saturating_sub(1));
         let start = page * PAGE_SIZE;
         let end = (start + PAGE_SIZE).min(total);
-        let mut files = col().gap(6.0);
+        let mut files = col().gap(px(6.));
         if let Some(matches) = &o.compared {
             if matches.is_empty() {
                 files = files.child(self.sub("No existing files at this destination."));
             }
             for (i, detail) in &matches[start..end] {
                 let idx = *i;
-                let item = &o.manifest.items[*i];
+                let Some(item) = o.manifest.items.get(idx) else {
+                    continue;
+                };
                 let choice = o.overrides.get(i).copied().unwrap_or(o.policy);
+                let sel = format!("override-{i}");
                 let btn = self
-                    .policy_picker(choice, move |policy| Action::Override(idx, policy))
-                    .key(format!("override-{i}"));
+                    .policy_picker(sel.clone(), choice, move |policy| {
+                        Action::Override(idx, policy)
+                    })
+                    .debug_selector(move || sel.clone());
                 files = files.child(
                     row()
-                        .key(format!("offer-conflict-{i}"))
-                        .gap(8.0)
-                        .center_y()
+                        .gap(px(8.))
                         .child(
                             col()
-                                .grow(1.0)
-                                .shrink()
-                                .min_w(0.0)
-                                .gap(2.0)
-                                .child(
-                                    self.label(item.path.clone())
-                                        .truncate()
-                                        .help(item.path.clone()),
-                                )
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.))
+                                .child(self.truncated_path(
+                                    ("inbox-conflict", idx),
+                                    item.path.clone(),
+                                    false,
+                                ))
                                 .child(
                                     self.sub(format!("{} incoming · {}", bytes(item.size), detail))
-                                        .w_full()
-                                        .wrap_anywhere(),
+                                        .truncate(),
                                 ),
                         )
                         .child(btn),
                 );
             }
         } else {
-            for (idx, item) in o.manifest.items[start..end].iter().enumerate() {
+            for (row_idx, item) in o.manifest.items[start..end].iter().enumerate() {
+                let path = item.path.clone();
+                let tip = path.clone();
                 files = files.child(
                     row()
-                        .key(format!("offer-item-{}", start + idx))
-                        .gap(10.0)
-                        .center_y()
-                        .py(3.0)
-                        .child(glyph(
-                            if item.dir { &FOLDER } else { FILE },
-                            16.0,
-                            self.k.c.icon_muted,
-                        ))
+                        .gap(px(10.))
+                        .py(px(3.))
+                        .child(glyph(item_icon(item.dir), 16., self.p.icon_muted))
                         .child(
-                            self.sub(item.path.clone())
-                                .grow(1.0)
-                                .shrink()
-                                .min_w(0.0)
+                            self.sub(path)
+                                .id(("inbox-item", start + row_idx))
+                                .flex_1()
+                                .min_w_0()
                                 .truncate()
-                                .help(item.path.clone()),
+                                .tooltip(hint_tooltip(tip)),
                         )
-                        .child(self.num_sub(if item.dir {
-                            "Folder".into()
-                        } else {
-                            bytes(item.size)
-                        })),
+                        .child(
+                            self.num_sub(if item.dir {
+                                "Folder".into()
+                            } else {
+                                bytes(item.size)
+                            })
+                            .flex_shrink_0()
+                            .whitespace_nowrap(),
+                        ),
                 );
             }
         }
+
         let title = if o.compared.is_some() {
             "Conflicts"
         } else {
             "Files and folders"
         };
-        let mut header = row().center_y().justify_between().child(self.label(title));
+        let mut header = row().justify_between().child(self.label(title));
         if pages > 1 {
             let mut controls = row()
-                .center_y()
-                .gap(10.0)
+                .gap(px(10.))
                 .child(self.sub(format!("{}–{end} of {total}", start + 1)));
             if page > 0 {
                 controls = controls.child(self.button(
+                    "prev-page",
                     "Previous",
                     None,
                     Action::ReviewPage(page - 1),
@@ -169,8 +181,13 @@ impl Ui<'_> {
                 ));
             }
             if page + 1 < pages {
-                controls =
-                    controls.child(self.button("Next", None, Action::ReviewPage(page + 1), false));
+                controls = controls.child(self.button(
+                    "next-page",
+                    "Next",
+                    None,
+                    Action::ReviewPage(page + 1),
+                    false,
+                ));
             }
             header = header.child(controls);
         }
@@ -179,15 +196,25 @@ impl Ui<'_> {
             out = out.child(self.sub("Accept or decline applies to the entire transfer."));
         }
 
-        out.child(
-            row()
-                .justify_end()
-                .gap(8.0)
-                .child(self.button("Decline", None, Action::Accept(false), false))
-                .child(
-                    self.button("Accept", Some(&CHECK), Action::Accept(true), true)
-                        .key("accept-offer"),
-                ),
-        )
+        let mut footer = row().justify_end().gap(px(8.)).child(self.button(
+            "decline-offer",
+            "Decline",
+            None,
+            Action::Accept(false),
+            false,
+        ));
+        if !comparing {
+            footer = footer.child(
+                self.button(
+                    "accept-offer",
+                    "Accept",
+                    Some(CHECK),
+                    Action::Accept(true),
+                    true,
+                )
+                .debug_selector(|| "accept-offer".into()),
+            );
+        }
+        out.child(footer)
     }
 }

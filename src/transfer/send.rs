@@ -1,8 +1,8 @@
 use super::{
-    ABORT_DIGEST, Batch, MAX_CHUNK, MAX_MESSAGE, MIN_CHUNK, Meter, Reply, Resume, SKIP_OFFSET,
+    ABORT_DIGEST, Batch, Control, MAX_CHUNK, MAX_MESSAGE, Meter, Reply, Resume, SKIP_OFFSET,
     SMALL_FILE_MAX,
-    fs::stamp,
-    hash::{file_workers, hash_prefix, hash_prefix_cancel},
+    fs::{open_safe_readonly, stamp},
+    hash::{file_workers, hash_prefix_cancel},
     meter::Delivery,
     read_msg, write_msg,
 };
@@ -11,14 +11,15 @@ use rayon::prelude::*;
 use std::{
     collections::VecDeque,
     fs::{self, File},
+    future::Future,
     io::{Read, Seek},
     os::windows::fs::MetadataExt,
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
@@ -26,44 +27,28 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 // transfer in the 256 MiB loopback audit. Prefer a recent measurement over
 // the adapter's advertised speed. Unknown and slower paths still sample data.
 const FAST_RATE: f64 = (350 << 20) as f64;
+const IO_TIMEOUT: Duration = Duration::from_secs(60);
+const OFFER_REPLY_TIMEOUT: Duration = Duration::from_secs(330);
+const RECEIPT_TIMEOUT: Duration = Duration::from_secs(120);
 
-// Queue pressure reflects how fast the encrypted sockets can drain. Leave
-// congestion control to TCP and adjust only application frame size.
-struct ChunkSize {
-    target: Arc<AtomicUsize>,
-    fast: usize,
-}
-
-impl ChunkSize {
-    fn new() -> Self {
-        Self {
-            target: Arc::new(AtomicUsize::new(MAX_CHUNK)),
-            fast: 0,
-        }
-    }
-
-    fn observe(&mut self, wait: Duration, bytes: usize) {
-        let size = self.target.load(Ordering::Relaxed);
-        if bytes != size {
-            return;
-        }
-        // Wait for two full rotations of the four lanes before growing again.
-        self.fast = if wait < Duration::from_millis(10) {
-            self.fast + 1
-        } else {
-            0
-        };
-        let next = if wait >= Duration::from_millis(120) {
-            (size / 2).max(MIN_CHUNK)
-        } else if self.fast >= 8 {
-            self.fast = 0;
-            (size * 2).min(MAX_CHUNK)
-        } else {
-            size
-        };
-        self.target.store(next, Ordering::Relaxed);
+async fn io_op<T>(
+    control: &Control,
+    dur: Duration,
+    fut: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::select! {
+        biased;
+        _ = control.cancelled() => bail!("Cancelled"),
+        res = tokio::time::timeout(dur, fut) => res?,
     }
 }
+
+// Frames are always MAX_CHUNK except for a file's tail. Shrinking frames
+// when the lane queue waits is counterproductive: that wait is expected
+// whenever the link (not the CPU) is the bottleneck, and smaller frames
+// only multiply per-chunk hashing, spawn, flush and header overheads.
+// TCP congestion control handles slow links; cancellation stays responsive
+// because every write runs under io_op's cancel select.
 
 fn try_compression(data: &[u8]) -> bool {
     // Sample across the frame before spending CPU on a full multi-MiB frame.
@@ -90,9 +75,9 @@ struct SmallFile {
 }
 
 fn read_small(path: &Path, size: u64, modified: i64) -> Option<SmallFile> {
-    let mut file = File::open(path).ok()?;
+    let (mut file, len) = open_safe_readonly(path, false).ok()?;
     let before = file.metadata().ok()?;
-    if before.len() != size || stamp(&before) != modified {
+    if len != size || before.len() != size || stamp(&before) != modified {
         return None;
     }
     let mut bytes = vec![0; size as usize];
@@ -112,12 +97,12 @@ fn read_ahead(
     mut file: File,
     mut remaining: u64,
     buffers: crate::lanes::Buffers,
-    chunk: Arc<AtomicUsize>,
+    cancel: Arc<AtomicBool>,
 ) -> tokio::sync::mpsc::Receiver<(Vec<u8>, blake3::Hash)> {
     let (tx, rx) = tokio::sync::mpsc::channel(1);
     tokio::task::spawn_blocking(move || {
-        while remaining > 0 && !tx.is_closed() {
-            let len = remaining.min(chunk.load(Ordering::Relaxed) as u64) as usize;
+        while remaining > 0 && !tx.is_closed() && !cancel.load(Ordering::Acquire) {
+            let len = remaining.min(MAX_CHUNK as u64) as usize;
             let mut data = buffers.take(len);
             if file.read_exact(&mut data).is_err() {
                 break;
@@ -135,15 +120,16 @@ fn read_ahead(
 async fn negotiate_resumes<S: AsyncRead + AsyncWrite + Unpin>(
     s: &mut S,
     batch: &Batch,
-    control: &super::Control,
+    control: &Control,
 ) -> Result<Vec<Resume>> {
-    write_msg(s, &batch.manifest).await?;
+    io_op(control, IO_TIMEOUT, write_msg(s, &batch.manifest)).await?;
     let mut inspected = false;
     loop {
-        match read_msg(s, MAX_MESSAGE).await? {
+        match io_op(control, OFFER_REPLY_TIMEOUT, read_msg(s, MAX_MESSAGE)).await? {
             Reply::Decline(reason) => bail!("{reason}"),
-            Reply::Accept(v) => return Ok(v),
+            Reply::Accept(v) => return Ok(v.0),
             Reply::Inspect(ids) => {
+                let ids = ids.0;
                 ensure!(
                     !inspected && ids.len() <= batch.paths.len(),
                     "Invalid comparison request"
@@ -157,31 +143,49 @@ async fn negotiate_resumes<S: AsyncRead + AsyncWrite + Unpin>(
                         "Invalid file index"
                     );
                     prev = Some(idx);
-                    targets.push((batch.paths[idx].clone(), batch.manifest.items[idx].size));
+                    targets.push(batch.paths[idx].clone());
                 }
                 let cancel = control.cancel_flag();
                 let values = tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
                     let mut values = Vec::with_capacity(targets.len());
-                    for (path, size) in targets {
-                        if cancel.load(Ordering::Relaxed) {
+                    for path in targets {
+                        if cancel.load(Ordering::Acquire) {
                             bail!("Cancelled");
                         }
-                        let hash = File::open(&path)
-                            .ok()
-                            .and_then(|mut file| {
-                                hash_prefix_cancel(&mut file, size, Some(&cancel)).ok()
-                            })
-                            .map(|h| h.finalize().to_hex().to_string())
-                            .unwrap_or_default();
+                        // Hash the file's current length so grown files are never
+                        // truncated to the older manifest size during comparison.
+                        let hash = match open_safe_readonly(&path, false) {
+                            Ok((mut file, len)) => {
+                                match hash_prefix_cancel(&mut file, len, Some(&cancel)) {
+                                    Ok(h) => h.finalize().to_hex().to_string(),
+                                    Err(_) if cancel.load(Ordering::Acquire) => bail!("Cancelled"),
+                                    Err(_) => String::new(),
+                                }
+                            }
+                            Err(_) => String::new(),
+                        };
                         values.push(hash);
                     }
                     Ok(values)
                 })
                 .await??;
-                write_msg(s, &values).await?;
+                io_op(control, IO_TIMEOUT, write_msg(s, &values)).await?;
             }
         }
     }
+}
+
+struct ReadySource {
+    file: File,
+    before: fs::Metadata,
+    hash: blake3::Hasher,
+    pos: u64,
+    restarted: bool,
+}
+
+enum OpenSource {
+    Skip,
+    Ready(Box<ReadySource>),
 }
 
 pub(crate) async fn send_parallel<S: AsyncRead + AsyncWrite + Unpin>(
@@ -197,9 +201,10 @@ pub(crate) async fn send_parallel<S: AsyncRead + AsyncWrite + Unpin>(
     meter.begin(&batch.manifest, &resumes)?;
     let mut buf = Vec::new();
     let buffers = writers.buffers();
-    let mut chunk = ChunkSize::new();
     let mut small = VecDeque::<Option<SmallFile>>::new();
     let mut compressor = zstd::bulk::Compressor::new(1)?;
+    let cancel = meter.control.cancel_flag();
+
     'files: for (idx, ((item, path), resume)) in batch
         .manifest
         .items
@@ -229,10 +234,16 @@ pub(crate) async fn send_parallel<S: AsyncRead + AsyncWrite + Unpin>(
                 })
                 .collect();
             if jobs.len() >= 4 {
+                let c = cancel.clone();
                 small = tokio::task::spawn_blocking(move || {
                     file_workers().install(|| {
                         jobs.par_iter()
-                            .map(|(p, n, t)| read_small(p, *n, *t))
+                            .map(|(p, n, t)| {
+                                if c.load(Ordering::Acquire) {
+                                    return None;
+                                }
+                                read_small(p, *n, *t)
+                            })
                             .collect()
                     })
                 })
@@ -244,45 +255,94 @@ pub(crate) async fn send_parallel<S: AsyncRead + AsyncWrite + Unpin>(
             if prepared.before.last_write_time() != after.last_write_time()
                 || after.len() != item.size
             {
-                s.write_u64(SKIP_OFFSET).await?;
+                io_op(&meter.control, IO_TIMEOUT, async {
+                    s.write_u64(SKIP_OFFSET).await?;
+                    Ok(())
+                })
+                .await?;
                 continue;
             }
-            s.write_u64(0).await?;
-            if item.size != 0 {
-                s.write_u32(item.size as u32).await?;
-                s.write_u32(item.size as u32).await?;
+            io_op(&meter.control, IO_TIMEOUT, async {
+                s.write_u64(0).await?;
+                if item.size != 0 {
+                    s.write_u32(item.size as u32).await?;
+                    s.write_u32(item.size as u32).await?;
+                    s.write_all(prepared.digest.as_bytes()).await?;
+                    s.write_all(&prepared.bytes).await?;
+                }
                 s.write_all(prepared.digest.as_bytes()).await?;
-                s.write_all(&prepared.bytes).await?;
-            }
-            s.write_all(prepared.digest.as_bytes()).await?;
+                Ok(())
+            })
+            .await?;
             delivery.inline(prepared.bytes.len(), prepared.bytes.len());
             if delivery.buffered >= 128 << 10 {
-                s.flush().await?;
+                io_op(&meter.control, IO_TIMEOUT, async {
+                    s.flush().await?;
+                    Ok(())
+                })
+                .await?;
                 delivery.record(meter, &batch.manifest, true);
             }
             continue;
         }
         // A source may disappear or change while the receiver reviews the offer.
         // Reserve SKIP_OFFSET as a skip marker, outside the valid offset range.
-        let Ok(mut src) = File::open(path) else {
-            s.write_u64(SKIP_OFFSET).await?;
+        ensure!(resume.offset <= item.size, "Invalid resume position");
+        let path_owned = path.clone();
+        let item_size = item.size;
+        let item_modified = item.modified;
+        let resume_offset = resume.offset;
+        let resume_prefix = resume.prefix;
+        let c = cancel.clone();
+        let opened = tokio::task::spawn_blocking(move || -> Result<OpenSource> {
+            let Ok((mut src, len)) = open_safe_readonly(&path_owned, false) else {
+                return Ok(OpenSource::Skip);
+            };
+            let before = src.metadata()?;
+            if len != item_size || before.len() != item_size || stamp(&before) != item_modified {
+                return Ok(OpenSource::Skip);
+            }
+            let mut hash = hash_prefix_cancel(&mut src, resume_offset, Some(&c))?;
+            let mut pos = resume_offset;
+            let mut restarted = false;
+            if pos > 0 && resume_prefix != Some(*hash.finalize().as_bytes()) {
+                restarted = true;
+                pos = 0;
+                src.rewind()?;
+                hash.reset();
+            }
+            Ok(OpenSource::Ready(Box::new(ReadySource {
+                file: src,
+                before,
+                hash,
+                pos,
+                restarted,
+            })))
+        })
+        .await??;
+        let OpenSource::Ready(ready) = opened else {
+            io_op(&meter.control, IO_TIMEOUT, async {
+                s.write_u64(SKIP_OFFSET).await?;
+                Ok(())
+            })
+            .await?;
             continue;
         };
-        let before = src.metadata()?;
-        if before.len() != item.size || stamp(&before) != item.modified {
-            s.write_u64(SKIP_OFFSET).await?;
-            continue;
+        let ReadySource {
+            file: src,
+            before,
+            mut hash,
+            mut pos,
+            restarted,
+        } = *ready;
+        if restarted {
+            meter.restart_prefix(resume.offset, &item.path, idx);
         }
-        ensure!(resume.offset <= item.size, "Invalid resume position");
-        let mut hash = hash_prefix(&mut src, resume.offset)?;
-        let mut pos = resume.offset;
-        if pos > 0 && resume.prefix != Some(*hash.finalize().as_bytes()) {
-            meter.restart_prefix(pos, &item.path, idx);
-            pos = 0;
-            src.rewind()?;
-            hash.reset();
-        }
-        s.write_u64(pos).await?;
+        io_op(&meter.control, IO_TIMEOUT, async {
+            s.write_u64(pos).await?;
+            Ok(())
+        })
+        .await?;
         let rate = delivery.rate(meter).or(recent_rate);
         let mut compress = compression_candidate(item.size, rate);
         let remaining = item.size - pos;
@@ -291,73 +351,151 @@ pub(crate) async fn send_parallel<S: AsyncRead + AsyncWrite + Unpin>(
                 src.try_clone()?,
                 remaining,
                 buffers.clone(),
-                chunk.target.clone(),
+                cancel.clone(),
             ))
         } else {
             None
         };
+        let mut src = Some(src);
         while pos < item.size {
             meter.control.check().await?;
-            let mut n = (item.size - pos).min(MAX_CHUNK as u64) as usize;
-            let digest = if let Some(rx) = &mut ahead {
-                let Some((data, digest)) = rx.recv().await else {
-                    s.write_u32(0).await?;
+            let first_chunk = pos == item.size - remaining;
+            let (n, digest, packed) = if let Some(rx) = &mut ahead {
+                let recv_res =
+                    io_op(&meter.control, IO_TIMEOUT, async { Ok(rx.recv().await) }).await?;
+                let Some((data, digest)) = recv_res else {
+                    io_op(&meter.control, IO_TIMEOUT, async {
+                        s.write_u32(0).await?;
+                        Ok(())
+                    })
+                    .await?;
                     continue 'files;
                 };
-                n = data.len();
+                let n = data.len();
+                let (h, comp, data, packed, next_compress) =
+                    tokio::task::spawn_blocking(move || -> Result<_> {
+                        let mut hash = hash;
+                        let mut compressor = compressor;
+                        hash.update(&data);
+                        let mut do_compress = compress;
+                        if do_compress && first_chunk {
+                            do_compress = try_compression(&data);
+                        }
+                        let packed = if do_compress {
+                            compressor.compress(&data)?
+                        } else {
+                            Vec::new()
+                        };
+                        do_compress &= packed.len() < n * 9 / 10;
+                        Ok((hash, compressor, data, packed, do_compress))
+                    })
+                    .await??;
+                hash = h;
+                compressor = comp;
                 buf = data;
-                hash.update(&buf);
-                digest
+                compress = next_compress;
+                (n, digest, packed)
             } else {
-                if buf.is_empty() {
-                    buf = buffers.take(n);
-                } else if buf.len() < n {
-                    buf.resize(n, 0);
-                }
-                if src.read_exact(&mut buf[..n]).is_err() {
-                    s.write_u32(0).await?;
+                let n = (item.size - pos).min(MAX_CHUNK as u64) as usize;
+                let file = src.take().unwrap();
+                let cur_buf = std::mem::take(&mut buf);
+                let bufs = buffers.clone();
+                let (file, h, comp, out_buf, outcome) =
+                    tokio::task::spawn_blocking(move || -> Result<_> {
+                        let mut file = file;
+                        let mut hash = hash;
+                        let mut compressor = compressor;
+                        let mut out_buf = if cur_buf.is_empty() {
+                            bufs.take(n)
+                        } else {
+                            let mut b = cur_buf;
+                            if b.len() < n {
+                                b.resize(n, 0);
+                            }
+                            b
+                        };
+                        if file.read_exact(&mut out_buf[..n]).is_err() {
+                            return Ok((file, hash, compressor, out_buf, None));
+                        }
+                        let raw = &out_buf[..n];
+                        hash.update(raw);
+                        let digest = if pos == 0 {
+                            hash.finalize()
+                        } else {
+                            blake3::hash(raw)
+                        };
+                        let mut do_compress = compress;
+                        if do_compress && first_chunk {
+                            do_compress = try_compression(raw);
+                        }
+                        let packed = if do_compress {
+                            compressor.compress(raw)?
+                        } else {
+                            Vec::new()
+                        };
+                        do_compress &= packed.len() < n * 9 / 10;
+                        Ok((
+                            file,
+                            hash,
+                            compressor,
+                            out_buf,
+                            Some((digest, packed, do_compress)),
+                        ))
+                    })
+                    .await??;
+                src = Some(file);
+                hash = h;
+                compressor = comp;
+                buf = out_buf;
+                let Some((digest, packed, next_compress)) = outcome else {
+                    io_op(&meter.control, IO_TIMEOUT, async {
+                        s.write_u32(0).await?;
+                        Ok(())
+                    })
+                    .await?;
                     continue 'files;
-                }
-                hash.update(&buf[..n]);
-                if pos == 0 {
-                    hash.finalize()
-                } else {
-                    blake3::hash(&buf[..n])
-                }
+                };
+                compress = next_compress;
+                (n, digest, packed)
             };
-            let raw = &buf[..n];
-            if compress && pos == item.size - remaining {
-                compress = try_compression(raw);
-            }
-            let packed = if compress {
-                compressor.compress(raw)?
-            } else {
-                vec![]
-            };
-            compress &= packed.len() < n * 9 / 10;
-            let data = if compress { packed.as_slice() } else { raw };
-            s.write_u32(n as u32).await?;
-            s.write_u32(data.len() as u32).await?;
-            s.write_all(digest.as_bytes()).await?;
-            let flushed = if writers.striped(data.len()) {
-                s.flush().await?;
+            let data_len = if compress { packed.len() } else { n };
+            io_op(&meter.control, IO_TIMEOUT, async {
+                s.write_u32(n as u32).await?;
+                s.write_u32(data_len as u32).await?;
+                s.write_all(digest.as_bytes()).await?;
+                Ok(())
+            })
+            .await?;
+            let flushed = if writers.striped(data_len) {
+                io_op(&meter.control, IO_TIMEOUT, async {
+                    s.flush().await?;
+                    Ok(())
+                })
+                .await?;
                 let payload = if compress {
                     packed
                 } else {
                     buf.truncate(n);
                     std::mem::take(&mut buf)
                 };
-                let started = Instant::now();
-                writers.send(payload, n).await?;
-                chunk.observe(started.elapsed(), n);
+                io_op(&meter.control, IO_TIMEOUT, writers.send(payload, n)).await?;
                 true
             } else {
-                s.write_all(data).await?;
+                let data = if compress {
+                    packed.as_slice()
+                } else {
+                    &buf[..n]
+                };
                 delivery.inline(n, data.len());
                 let flush = delivery.buffered >= 128 << 10;
-                if flush {
-                    s.flush().await?;
-                }
+                io_op(&meter.control, IO_TIMEOUT, async {
+                    s.write_all(data).await?;
+                    if flush {
+                        s.flush().await?;
+                    }
+                    Ok(())
+                })
+                .await?;
                 flush
             };
             delivery.record(meter, &batch.manifest, flushed);
@@ -366,18 +504,32 @@ pub(crate) async fn send_parallel<S: AsyncRead + AsyncWrite + Unpin>(
             }
             pos += n as u64;
         }
-        let after = src.metadata()?;
+        drop(ahead);
+        let file = src.take().unwrap();
+        let after = tokio::task::spawn_blocking(move || file.metadata()).await??;
         if before.last_write_time() != after.last_write_time() || before.len() != after.len() {
-            s.write_all(&ABORT_DIGEST).await?;
+            io_op(&meter.control, IO_TIMEOUT, async {
+                s.write_all(&ABORT_DIGEST).await?;
+                Ok(())
+            })
+            .await?;
             continue;
         }
-        s.write_all(hash.finalize().as_bytes()).await?;
+        io_op(&meter.control, IO_TIMEOUT, async {
+            s.write_all(hash.finalize().as_bytes()).await?;
+            Ok(())
+        })
+        .await?;
     }
-    s.flush().await?;
-    writers.finish().await?;
+    io_op(&meter.control, IO_TIMEOUT, async {
+        s.flush().await?;
+        Ok(())
+    })
+    .await?;
+    io_op(&meter.control, IO_TIMEOUT, writers.finish()).await?;
     delivery.record(meter, &batch.manifest, true);
     let measured = delivery.rate(meter);
-    let receipt: String = read_msg(s, 4096).await?;
+    let receipt: String = io_op(&meter.control, RECEIPT_TIMEOUT, read_msg(s, 4096)).await?;
     ensure!(receipt == "verified", "{}", receipt);
     Ok(measured)
 }
@@ -385,28 +537,6 @@ pub(crate) async fn send_parallel<S: AsyncRead + AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn chunk_size_backs_off_and_recovers_gradually() {
-        let mut size = ChunkSize::new();
-        for _ in 0..5 {
-            size.observe(
-                Duration::from_millis(150),
-                size.target.load(Ordering::Relaxed),
-            );
-        }
-        assert_eq!(size.target.load(Ordering::Relaxed), MIN_CHUNK);
-        for _ in 0..7 {
-            size.observe(Duration::ZERO, MIN_CHUNK);
-        }
-        assert_eq!(size.target.load(Ordering::Relaxed), MIN_CHUNK);
-        size.observe(Duration::ZERO, MIN_CHUNK);
-        assert_eq!(size.target.load(Ordering::Relaxed), 1 << 20);
-        for _ in 0..32 {
-            size.observe(Duration::ZERO, size.target.load(Ordering::Relaxed));
-        }
-        assert_eq!(size.target.load(Ordering::Relaxed), MAX_CHUNK);
-    }
 
     #[test]
     fn compression_sample_distinguishes_noise_and_repetition() {

@@ -1,47 +1,64 @@
 use super::{Action, Desktop, Local, Page};
 use crate::{
+    link::OfferChannel,
     prefs::{HistoryFilter, JobKind, MenuId},
     shell::{self, Integration},
     transfers::{DiskBench, Job, QueuedSend, disk_test},
 };
-use rune::{FileDialogOptions, Tx};
-use tethr::transfer;
+use gpui::{ClipboardItem, Context, Focusable, Window};
 use std::{
     fs,
     net::{Ipv4Addr, SocketAddrV4},
+    time::{Duration, Instant},
 };
+use tethr::transfer;
 
 impl Desktop {
-    pub fn act(&mut self, action: Action, tx: &mut Tx) {
-        self.message.clear();
-        self.connection_help = None;
+    pub fn act(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        let keep_message = matches!(
+            action,
+            Action::Menu(_)
+                | Action::ToggleFiles(_)
+                | Action::ToggleNetwork
+                | Action::SpeedTab(_)
+                | Action::HistoryFilter(_)
+                | Action::SetUnits(_)
+                | Action::ReduceMotion
+                | Action::SettingsCategory(_)
+                | Action::CopyAddress
+                | Action::ReviewPage(_)
+                | Action::Page(_)
+        );
+        if !keep_message {
+            self.clear_message();
+        }
+        if !matches!(action, Action::Menu(_) | Action::ToggleFiles(_)) {
+            self.connection_help = None;
+        }
         let previous_menu = self.open_menu.take();
         let mut persist = false;
 
         match action {
             Action::DirectSearch => self.direct.search(),
+            Action::WifiSettings => shell::open_url(shell::WIFI_DIRECT_SETTINGS_URI),
             Action::DirectConnect(id) => self.direct.connect(id),
             Action::CancelDirect => {
                 self.direct.close();
+                w.focus(&self.page_focus, cx);
                 self.ensure_auto_server();
             }
             Action::Menu(menu) => {
                 if previous_menu != Some(menu) {
                     self.open_menu = Some(menu);
                 }
+                cx.notify();
                 return;
             }
             Action::ToggleNetwork => {
                 self.network_details = !self.network_details;
                 if self.network_details {
-                    tx.focus("manual-address", true);
+                    w.focus(&self.manual.read(cx).focus_handle(cx), cx);
                 }
-            }
-            Action::ToggleSidebar => {
-                // Collapse when currently shown expanded; otherwise expand.
-                // Below the auto-collapse width expanding only records the
-                // preference, which takes effect when the window widens.
-                self.sidebar_collapsed = self.sidebar_expanded_for_width(self.last_size.0);
             }
             Action::ToggleFiles(id) => {
                 if let Some(job) = self.transfers.jobs.iter_mut().find(|j| j.id == id) {
@@ -50,25 +67,20 @@ impl Desktop {
             }
             Action::Page(p) => {
                 self.setup_speed = false;
-                self.navigate(p);
+                if p == Page::Home && self.direct.is_open() {
+                    // Pressing Home again leaves the Wi-Fi Direct picker.
+                    self.direct.close();
+                    self.ensure_auto_server();
+                }
+                self.navigate(p, w, cx);
                 if p == Page::Receive || p == Page::Adapter {
                     self.refresh();
                 }
             }
-            Action::Back => {
-                let target = if self.setup_speed {
-                    Page::Speed
-                } else if matches!(self.page, Page::Devices | Page::Ready) {
-                    Page::Home
-                } else {
-                    self.home()
-                };
-                self.setup_speed = false;
-                self.navigate(target);
-            }
             Action::SettingsCategory(category) => {
                 self.settings_category = category;
-                self.search.replace_text("");
+                self.search.update(cx, |input, cx| input.clear(w, cx));
+                self.settings_scroll.set_offset(Default::default());
             }
             Action::CheckConnection(kind) => {
                 self.refresh();
@@ -76,7 +88,11 @@ impl Desktop {
             }
             Action::Start(expected) => {
                 if self.edits.take().is_some() {
-                    self.apply_field_edits();
+                    self.apply_field_edits(cx);
+                    if self.message_is_error {
+                        cx.notify();
+                        return;
+                    }
                 }
                 let Some(live) = self
                     .adapters
@@ -84,15 +100,20 @@ impl Desktop {
                     .find(|a| a.matches_endpoint(&expected))
                     .cloned()
                 else {
-                    self.message = "Connection changed. Choose a connection again.".into();
+                    self.set_error("Connection changed. Choose a connection again.");
+                    cx.notify();
                     return;
                 };
                 if let Some(active) = self.link.running()
-                    && !active.adapter.matches_endpoint(&live)
+                    && (!active.adapter.matches_endpoint(&live)
+                        || active.port != self.prefs.port
+                        || active.name != self.prefs.name)
                     && self.transfers.has_active_or_queued()
                 {
-                    self.message =
-                        "Finish or cancel the active transfer before switching connections.".into();
+                    self.set_error(
+                        "Finish or cancel the active transfer before switching connections.",
+                    );
+                    cx.notify();
                     return;
                 }
                 self.link.clear_backoff();
@@ -100,24 +121,32 @@ impl Desktop {
             }
             Action::DiscardPartials => {
                 if self.transfers.has_active() {
-                    self.message = "Wait for active transfers to finish first.".into();
+                    self.set_error("Wait for active transfers to finish first.");
                 } else {
                     self.confirm_discard = true;
                 }
             }
             Action::ConfirmDiscard => {
                 self.confirm_discard = false;
+                if self.transfers.has_active() {
+                    self.set_error("Wait for active transfers to finish first.");
+                    cx.notify();
+                    return;
+                }
                 let tx = self.tx.clone();
                 let dir = self.prefs.dir.clone();
                 std::thread::spawn(move || {
-                    let msg = match transfer::discard_partials(&dir) {
-                        Ok(n) => format!("Discarded {n} partial files."),
-                        Err(e) => e.to_string(),
+                    let (text, error) = match transfer::discard_partials(&dir) {
+                        Ok(n) => (format!("Discarded {n} partial files."), false),
+                        Err(e) => (e.to_string(), true),
                     };
-                    let _ = tx.send(Local::Message(msg));
+                    let _ = tx.send(Local::Message { text, error });
                 });
             }
-            Action::CancelDiscard => self.confirm_discard = false,
+            Action::CancelDiscard => {
+                self.confirm_discard = false;
+                w.focus(&self.page_focus, cx);
+            }
             Action::SetupSpeed => {
                 self.setup_speed = true;
                 let target = if self.link.is_running() {
@@ -125,20 +154,31 @@ impl Desktop {
                 } else {
                     Page::Adapter
                 };
-                self.navigate(target);
+                self.navigate(target, w, cx);
                 self.refresh();
+            }
+            Action::CopyAddress => {
+                if let Some(active) = self.link.running() {
+                    let address = format!("{}:{}", active.adapter.ip, active.port);
+                    cx.write_to_clipboard(ClipboardItem::new_string(address));
+                    self.copy_addr_until = Some(Instant::now() + Duration::from_secs(2));
+                }
             }
             Action::Connect(addr) => {
                 if let Some(active) = self.link.running_mut() {
+                    active.declined_peers.remove(&addr);
                     active.connect(addr);
                 }
             }
             Action::Manual => {
-                let Some(active) = self.link.running_mut() else {
-                    self.message = "Connect to a network first.".into();
+                let Some((local_ip, local_port)) =
+                    self.link.running().map(|a| (a.adapter.ip, a.port))
+                else {
+                    self.set_error("Connect to a network first.");
+                    cx.notify();
                     return;
                 };
-                let raw = self.manual.text.trim().to_owned();
+                let raw = self.manual.read(cx).text().trim().to_owned();
                 let parsed = raw
                     .parse::<SocketAddrV4>()
                     .ok()
@@ -146,43 +186,79 @@ impl Desktop {
                     .or_else(|| {
                         raw.parse::<Ipv4Addr>()
                             .ok()
-                            .map(|ip| SocketAddrV4::new(ip, active.port))
+                            .map(|ip| SocketAddrV4::new(ip, local_port))
                     });
                 match parsed {
-                    Some(addr) => active.connect(addr),
+                    Some(addr)
+                        if *addr.ip() == local_ip
+                            || self.adapters.iter().any(|a| a.ip == *addr.ip()) =>
+                    {
+                        self.set_error(
+                            "That is this laptop’s own address. Enter the other laptop’s IP address.",
+                        );
+                    }
+                    Some(addr) => {
+                        if let Some(active) = self.link.running_mut() {
+                            active.declined_peers.remove(&addr);
+                            active.connect(addr);
+                        }
+                    }
                     None => {
-                        self.message =
-                            "Enter a valid IPv4 address, optionally followed by a port.".into()
+                        self.set_error(
+                            "Enter a valid IPv4 address, optionally followed by a port.",
+                        );
                     }
                 }
             }
             Action::Choose(i) => {
-                if let Some(active) = self.link.running_mut() {
+                let valid = if let Some(active) = self.link.running_mut()
+                    && i < active.peers.len()
+                {
                     active.selected_peer = i;
-                }
-                if self.page != Page::Speed {
-                    self.navigate(Page::Ready);
+                    true
+                } else {
+                    false
+                };
+                if valid && self.page != Page::Speed {
+                    self.navigate(Page::Ready, w, cx);
                 }
             }
             Action::Pair(ok) => {
-                if let Some(req) = self.link.running_mut().and_then(|s| s.pairing.pop_front()) {
+                if let Some(active) = self.link.running_mut()
+                    && let Some(req) = active.pairing.pop_front()
+                {
+                    if !ok {
+                        active.declined_peers.insert(req.peer.addr);
+                        active.last_auto_attempted = Some(req.peer.addr);
+                    }
                     let _ = req.reply.send(ok);
                 }
+                w.focus(&self.page_focus, cx);
+                self.maybe_flush_pending_restart();
             }
             Action::ReviewPage(page) => {
                 if let Some(offer) = self.link.running_mut().and_then(|s| s.offers.front_mut()) {
-                    offer.review_page = page;
+                    let total = offer
+                        .compared
+                        .as_ref()
+                        .map_or(offer.manifest.items.len(), Vec::len);
+                    let max_page = total.div_ceil(12).saturating_sub(1);
+                    offer.review_page = page.min(max_page);
                 }
             }
             Action::Override(i, policy) => {
-                if let Some(o) = self.link.running_mut().and_then(|s| s.offers.front_mut()) {
+                if let Some(o) = self.link.running_mut().and_then(|s| s.offers.front_mut())
+                    && i < o.manifest.items.len()
+                {
                     o.overrides.insert(i, policy);
                 }
             }
             Action::CompareOffer => {
-                if let Some(o) = self.link.running_mut().and_then(|s| s.offers.pop_front()) {
-                    self.message = "Comparing local and incoming checksums…".into();
-                    o.request_compare(self.prefs.dir.clone());
+                let dir = self.prefs.dir.clone();
+                if let Some(o) = self.link.running_mut().and_then(|s| s.offers.front_mut())
+                    && o.begin_compare(dir)
+                {
+                    self.set_info("Comparing local and incoming checksums…");
                 }
             }
             Action::Conflict(c) => {
@@ -192,53 +268,56 @@ impl Desktop {
                 }
             }
             Action::Accept(ok) => {
-                if let Some(o) = self.link.running_mut().and_then(|s| s.offers.pop_front()) {
-                    o.respond(ok, self.prefs.dir.clone());
+                let dir = self.prefs.dir.clone();
+                let mut waiting_for_compare = false;
+                if let Some(active) = self.link.running_mut() {
+                    if let Some(front) = active.offers.front()
+                        && matches!(front.channel, OfferChannel::Comparing { .. })
+                    {
+                        if ok {
+                            waiting_for_compare = true;
+                        } else if let Some(o) = active.offers.pop_front() {
+                            active.declined_compares.push((
+                                o.peer.id,
+                                o.manifest.items.len(),
+                                o.manifest.total(),
+                            ));
+                        }
+                    } else if let Some(o) = active.offers.pop_front() {
+                        o.respond(ok, dir);
+                    }
                 }
+                if waiting_for_compare {
+                    self.set_info("Waiting for file comparison to finish…");
+                }
+                self.maybe_flush_pending_restart();
             }
-            Action::AddFiles => {
-                tx.open_files(
-                    FileDialogOptions { title: "Add files".into(), ..Default::default() },
-                    |s: &mut Desktop, result, _| {
-                        if let Ok(Some(paths)) = result {
-                            s.add_paths(paths);
+            Action::AddFiles | Action::AddFolder | Action::Destination => {
+                let Some(guard) = self.try_open_dialog() else {
+                    return;
+                };
+                let tx = self.tx.clone();
+                let start_dir = self.prefs.dir.clone();
+                std::thread::spawn(move || {
+                    let _guard = guard;
+                    let dlg = rfd::FileDialog::new();
+                    let ev = match action {
+                        Action::AddFiles => {
+                            dlg.set_title("Add files").pick_files().map(Local::Paths)
                         }
-                    },
-                );
-            }
-            Action::AddFolder => {
-                tx.open_folder(
-                    FileDialogOptions { title: "Add folder".into(), ..Default::default() },
-                    |s: &mut Desktop, result, _| {
-                        if let Ok(Some(dir)) = result {
-                            s.add_paths(vec![dir]);
+                        Action::AddFolder => {
+                            dlg.set_title("Add folder").pick_folders().map(Local::Paths)
                         }
-                    },
-                );
-            }
-            Action::Destination => {
-                tx.open_folder(
-                    FileDialogOptions {
-                        title: "Save location".into(),
-                        directory: Some(self.prefs.dir.clone()),
-                        ..Default::default()
-                    },
-                    |s: &mut Desktop, result, _| {
-                        if let Ok(Some(dir)) = result {
-                            s.disk = DiskBench::Idle;
-                            s.prefs.dir = dir;
-                            if let Some(offer) =
-                                s.link.running_mut().and_then(|a| a.offers.front_mut())
-                            {
-                                offer.compared = None;
-                                offer.review_page = 0;
-                                offer.overrides.clear();
-                            }
-                            s.save();
-                            s.refresh();
-                        }
-                    },
-                );
+                        _ => dlg
+                            .set_title("Save location")
+                            .set_directory(start_dir)
+                            .pick_folder()
+                            .map(Local::Dir),
+                    };
+                    if let Some(e) = ev {
+                        let _ = tx.send(e);
+                    }
+                });
             }
             Action::RescanSelection => self.rescan(),
             Action::Remove(i) => {
@@ -250,14 +329,14 @@ impl Desktop {
                 if let Some(peer) = self.link.current_peer().cloned() {
                     if let Some(paths) = self.staged.take_ready() {
                         self.transfers.queue.push_back(QueuedSend { peer, paths });
-                        self.navigate(Page::Transfers);
+                        self.navigate(Page::Transfers, w, cx);
                         if let Some(active) = self.link.running() {
                             self.transfers.run_queue(&active.server, &active.peers);
                         }
                         persist = true;
                     }
                 } else {
-                    self.message = "Connect to a laptop first, then start the transfer.".into();
+                    self.set_error("Connect to a laptop first, then start the transfer.");
                 }
             }
             Action::Reorder(i) => {
@@ -267,13 +346,17 @@ impl Desktop {
                 }
             }
             Action::RemoveQueued(i) => {
-                if self.transfers.queue.remove(i).is_some() {
+                if i < self.transfers.queue.len() && self.transfers.queue.remove(i).is_some() {
                     persist = true;
+                    self.maybe_flush_pending_restart();
                 }
             }
-            Action::RunQueue => {
-                if let Some(active) = self.link.running() {
-                    self.transfers.run_queue(&active.server, &active.peers);
+            Action::RunQueued(i) => {
+                if let Some(active) = self.link.running()
+                    && self
+                        .transfers
+                        .run_queued_at(i, &active.server, &active.peers)
+                {
                     persist = true;
                 }
             }
@@ -283,10 +366,19 @@ impl Desktop {
                 if matches!(action, Action::ResetHistory) {
                     self.history_filter = HistoryFilter::All;
                 }
-                self.history_search.clear();
-                tx.focus("history-search", true);
+                self.history_search
+                    .update(cx, |input, cx| input.clear(w, cx));
+                w.focus(&self.history_search.read(cx).focus_handle(cx), cx);
             }
             Action::Benchmark => {
+                if self
+                    .transfers
+                    .jobs
+                    .iter()
+                    .any(|j| j.kind == JobKind::SpeedTest && j.is_active())
+                {
+                    return;
+                }
                 if let Some(active) = self.link.running()
                     && let Some(peer) = active.current_peer().cloned()
                 {
@@ -298,11 +390,17 @@ impl Desktop {
             }
             Action::Disk => {
                 if !self.disk.is_running() {
+                    self.disk_gen = self.disk_gen.wrapping_add(1);
+                    let id = self.disk_gen;
                     let tx = self.tx.clone();
                     let dir = self.prefs.dir.clone();
-                    self.disk = DiskBench::Running { dir: dir.clone() };
+                    self.disk = DiskBench::Running {
+                        id,
+                        dir: dir.clone(),
+                    };
                     std::thread::spawn(move || {
                         let _ = tx.send(Local::Disk(
+                            id,
                             dir.clone(),
                             disk_test(&dir).map_err(|e| e.to_string()),
                         ));
@@ -310,7 +408,12 @@ impl Desktop {
                 }
             }
             Action::Pause(id) => {
-                if let Some(j) = self.transfers.jobs.iter().find(|j| j.id == id) {
+                if let Some(j) = self
+                    .transfers
+                    .jobs
+                    .iter()
+                    .find(|j| j.id == id && j.is_active() && j.kind != JobKind::SpeedTest)
+                {
                     j.control.toggle_pause();
                     self.update_taskbar_progress();
                 }
@@ -321,7 +424,8 @@ impl Desktop {
                 }
             }
             Action::ClearHistory if previous_menu == Some(MenuId::ClearHistory) => {
-                self.history_search.clear();
+                self.history_search
+                    .update(cx, |input, cx| input.clear(w, cx));
                 self.history_filter = HistoryFilter::All;
                 self.prefs.history.clear();
                 self.transfers.jobs.retain(Job::is_active);
@@ -329,7 +433,9 @@ impl Desktop {
             }
             Action::ClearHistory => {}
             Action::Retry(i) => {
-                if let Some(r) = self.prefs.history.get(i) {
+                if let Some(r) = self.prefs.history.get(i)
+                    && !r.paths.is_empty()
+                {
                     let files = r.paths.clone();
                     self.add_paths(files);
                     let target = if self.link.peers().is_empty() {
@@ -337,7 +443,7 @@ impl Desktop {
                     } else {
                         Page::Send
                     };
-                    self.navigate(target);
+                    self.navigate(target, w, cx);
                 }
             }
             Action::Folder(path) => shell::open_folder(&path),
@@ -353,11 +459,6 @@ impl Desktop {
                 self.prefs.conflict = policy;
                 persist = true;
             }
-            Action::SelectAppearance(mode) => {
-                self.prefs.appearance = mode;
-                tx.set_color_scheme(mode.color_scheme());
-                persist = true;
-            }
             Action::ReduceMotion => {
                 self.prefs.reduce_motion = !self.prefs.reduce_motion;
                 persist = true;
@@ -365,68 +466,60 @@ impl Desktop {
             Action::Forget(id) => {
                 self.prefs.trusted.remove(&id);
                 self.transfers.queue.retain(|q| q.peer.id != id);
-                self.persist_window_and_prefs(self.last_size);
+                for j in &self.transfers.jobs {
+                    if j.is_active() && j.peer.id == id {
+                        j.control.cancel();
+                    }
+                }
+                if let Some(active) = self.link.running_mut() {
+                    active.forgotten_peers.insert(id.clone());
+                    active.decline_offers_for(&id);
+                    active.pairing.retain(|p| p.peer.id != id);
+                }
+                self.persist_window_and_prefs(w);
                 self.restart_server_in_place();
             }
-            Action::Integration(kind) => match kind {
-                Integration::Startup => {
-                    let target = !self.prefs.startup;
-                    self.login_seq = self.login_seq.wrapping_add(1);
-                    let seq = self.login_seq;
-                    if let Some(handle) = self.app_handle.clone() {
-                        let _ = rune::task::spawn("tethr login item", move || {
-                            let result = rune::set_login_item(target);
-                            handle.update_if(move |s, _| {
-                                if s.login_seq != seq {
-                                    return false;
-                                }
-                                match result {
-                                    Ok(status) => {
-                                        s.prefs.startup = status.is_enabled();
-                                        s.save();
-                                    }
-                                    Err(_) => {
-                                        s.message =
-                                            "Could not update launch at sign-in.".into();
-                                    }
-                                }
-                                true
-                            });
-                        });
-                    }
-                }
-                Integration::ExplorerContextMenu => {
-                    let on = self.prefs.explorer;
-                    match shell::integrate_explorer(!on) {
-                        Ok(()) => {
-                            self.prefs.explorer = !on;
-                            persist = true;
+            Action::Integration(kind) => {
+                let on = match kind {
+                    Integration::Startup => self.prefs.startup,
+                    Integration::ExplorerContextMenu => self.prefs.explorer,
+                };
+                match shell::integrate(kind, !on) {
+                    Ok(()) => {
+                        match kind {
+                            Integration::Startup => self.prefs.startup = !on,
+                            Integration::ExplorerContextMenu => self.prefs.explorer = !on,
                         }
-                        Err(e) => self.message = e.to_string(),
+                        persist = true;
                     }
+                    Err(e) => self.set_error(e.to_string()),
                 }
-            },
-            Action::Export => {
-                let report = self.prefs.diagnostics_report(self.adapters.len());
-                tx.save_file(
-                    FileDialogOptions {
-                        title: "Export diagnostics".into(),
-                        file_name: Some("tethr-diagnostics.txt".into()),
-                        ..Default::default()
-                    },
-                    move |s: &mut Desktop, result, _| match result {
-                        Ok(Some(path)) => {
-                            s.message = match fs::write(&path, &report) {
-                                Ok(()) => "Diagnostics exported.".into(),
-                                Err(e) => e.to_string(),
-                            };
-                        }
-                        Ok(None) => {}
-                        Err(e) => s.message = e.to_string(),
-                    },
-                );
             }
-            Action::Dismiss => {}
+            Action::Export => {
+                let Some(guard) = self.try_open_dialog() else {
+                    return;
+                };
+                let report = self.prefs.diagnostics_report(self.adapters.len());
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    let _guard = guard;
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_title("Export diagnostics")
+                        .set_file_name("tethr-diagnostics.txt")
+                        .save_file()
+                    {
+                        let (text, error) = match fs::write(&path, &report) {
+                            Ok(()) => ("Diagnostics exported.".into(), false),
+                            Err(e) => (e.to_string(), true),
+                        };
+                        let _ = tx.send(Local::Message { text, error });
+                    }
+                });
+            }
+            Action::Dismiss => {
+                self.clear_message();
+                self.connection_help = None;
+            }
             Action::Background => {
                 self.prefs.background = !self.prefs.background;
                 persist = true;
@@ -434,7 +527,8 @@ impl Desktop {
             Action::Refresh => self.refresh(),
         }
         if persist {
-            self.persist_window_and_prefs(self.last_size);
+            self.persist_window_and_prefs(w);
         }
+        cx.notify();
     }
 }

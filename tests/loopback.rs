@@ -113,7 +113,10 @@ fn encrypted_folder_and_conflicts() {
             .unwrap();
         for s in [&a, &b] {
             let e = event(s);
-            assert!(matches!(e, Event::Finished(_, FinishOutcome::Completed)), "{e:?}")
+            assert!(
+                matches!(e, Event::Finished(_, FinishOutcome::Completed)),
+                "{e:?}"
+            )
         }
     }
     assert!(to.path().join("資料/empty").is_dir());
@@ -211,7 +214,10 @@ fn simultaneous_both_directions() {
     for s in [&a, &b] {
         for _ in 0..2 {
             let e = event(s);
-            assert!(matches!(e, Event::Finished(_, FinishOutcome::Completed)), "{e:?}")
+            assert!(
+                matches!(e, Event::Finished(_, FinishOutcome::Completed)),
+                "{e:?}"
+            )
         }
     }
     assert_eq!(fs::read(da.path().join("right")).unwrap()[0], 42);
@@ -289,10 +295,7 @@ fn check_progress(server: &Server, payload: u64) {
     loop {
         match server.events.recv_timeout(Duration::from_secs(30)).unwrap() {
             Event::Progress {
-                done,
-                total,
-                speed,
-                ..
+                done, total, speed, ..
             } => {
                 assert_eq!(total, payload);
                 assert!(done >= last.unwrap_or(0) && done <= payload);
@@ -492,7 +495,10 @@ fn compare_and_override_per_file() {
     .unwrap();
     for s in [&a, &b] {
         let e = event(s);
-        assert!(matches!(e, Event::Finished(_, FinishOutcome::Completed)), "{e:?}")
+        assert!(
+            matches!(e, Event::Finished(_, FinishOutcome::Completed)),
+            "{e:?}"
+        )
     }
     assert_eq!(fs::read(to.path().join("one")).unwrap(), b"old");
     assert_eq!(fs::read(to.path().join("two")).unwrap(), b"new");
@@ -580,7 +586,10 @@ fn transfer_and_verify(wifi: bool, data: Vec<u8>) {
     .unwrap();
     for s in [&a, &b] {
         let e = event(s);
-        assert!(matches!(e, Event::Finished(_, FinishOutcome::Completed)), "{e:?}")
+        assert!(
+            matches!(e, Event::Finished(_, FinishOutcome::Completed)),
+            "{e:?}"
+        )
     }
     println!(
         "{:.1} MiB/s",
@@ -648,7 +657,10 @@ fn many_small_files_and_long_paths() {
     .unwrap();
     for s in [&a, &b] {
         let e = event(s);
-        assert!(matches!(e, Event::Finished(_, FinishOutcome::Completed)), "{e:?}")
+        assert!(
+            matches!(e, Event::Finished(_, FinishOutcome::Completed)),
+            "{e:?}"
+        )
     }
     assert_eq!(
         fs::read(to.path().join("project").join(deep).join("sample")).unwrap(),

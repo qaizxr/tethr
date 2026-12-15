@@ -1,80 +1,84 @@
 use super::{
     format::bytes,
-    primitives::{Ui, txt},
+    primitives::{View, col, row},
 };
 use crate::{
-    app::{Action, Desktop},
-    art::{FOLDER, INFO, MONITOR, SETTINGS_GEAR, SHIELD, brand_lockup, glyph},
-    prefs::{Appearance, Prefs, SettingsCategory},
+    app::Action,
+    art::{DOWNLOAD, FOLDER, INFO, MAGNIFYING_GLASS, PC, SETTINGS, SHIELD, brand_lockup, glyph},
+    prefs::{Prefs, SettingsCategory},
+    scroll,
     shell::Integration,
 };
-use rune::{El, Icon, Tx, col, el, row};
+use gpui::{Div, SharedString, div, prelude::*, px};
+use tethr::components::controls::{self, BadgeVariant, ButtonVariant};
 
-impl Ui<'_> {
-    fn setting_group(&self, title: &'static str, card: El) -> El {
+fn is_valid_device_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}
+
+impl View<'_, '_> {
+    fn setting_group(&self, title: &'static str, card: Div) -> Div {
         col()
-            .gap(8.0)
-            .child(el().px(4.0).child(self.section(title)))
+            .gap(px(8.))
+            .child(div().px(px(4.)).child(self.section(title)))
             .child(card)
     }
 
-    fn setting_row(&self, title: impl Into<String>, desc: impl Into<String>, control: El) -> El {
-        let title = title.into();
+    fn setting_row(
+        &self,
+        title: impl Into<SharedString>,
+        desc: impl Into<SharedString>,
+        control: impl IntoElement,
+    ) -> Div {
         let desc = desc.into();
         let mut copy = col()
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .gap(3.0)
-            .child(self.label(title).wrap());
+            .flex_1()
+            .min_w_0()
+            .gap(px(3.))
+            .child(self.label(title));
         if !desc.is_empty() {
-            copy = copy.child(self.sub(desc).w_full().wrap());
+            copy = copy.child(self.sub(desc));
         }
         row()
             .w_full()
-            .px(16.0)
-            .py(12.0)
-            .gap(16.0)
-            .center_y()
+            .px(px(16.))
+            .py(px(12.))
+            .gap(px(16.))
             .child(copy)
             .child(control)
     }
 
     fn segmented_row(
         &self,
+        key: &'static str,
         title: &'static str,
         desc: &'static str,
         options: Vec<(&'static str, bool, Action)>,
-    ) -> El {
-        let labels: Vec<&str> = options.iter().map(|(l, _, _)| *l).collect();
-        let selected = options.iter().position(|(_, sel, _)| *sel);
-        let actions: Vec<Action> = options.into_iter().map(|(_, _, a)| a).collect();
-        let control = self.segmented(&labels, selected, move |s, i, tx| {
-            s.act(actions[i].clone(), tx)
-        });
+    ) -> Div {
+        let mapped = options
+            .into_iter()
+            .map(|(l, sel, act)| (l.to_owned(), sel, act))
+            .collect();
+        self.setting_row(title, desc, self.segmented(key, mapped, true))
+    }
+
+    fn toggle_row(&self, title: &'static str, desc: &'static str, on: bool, action: Action) -> Div {
+        let key = format!("toggle-{title}");
+        let control = controls::switch_control(SharedString::from(key), on, self.p)
+            .tab_stop(!self.inert)
+            .on_click(self.cx.listener(move |this, _, w, cx| {
+                this.act(action.clone(), w, cx);
+            }));
         self.setting_row(title, desc, control)
     }
 
-    fn toggle_row(&self, title: &'static str, desc: &'static str, on: bool, action: Action) -> El {
-        self.setting_row(
-            title,
-            desc,
-            rune_kit::Switch::new(on)
-                .web()
-                .hide_label()
-                .label(title)
-                .on_toggle_tx(move |s: &mut Desktop, tx: &mut Tx| {
-                    let action = action.clone();
-                    s.act(action, tx)
-                })
-                .build(self.k)
-                .key(format!("toggle-{title}")),
-        )
-    }
-
-    pub fn settings(&self) -> El {
-        let prefs = &self.s.prefs;
-        let query = self.s.search.text.trim().to_lowercase();
+    pub fn settings(&self) -> Div {
+        let prefs = &self.d.prefs;
+        let query = self.d.search.read(self.cx).text().trim().to_lowercase();
         let results: Vec<SettingsCategory> = SettingsCategory::ALL
             .into_iter()
             .filter(|cat| {
@@ -82,8 +86,8 @@ impl Ui<'_> {
                 query.split_whitespace().all(|word| keywords.contains(word))
             })
             .collect();
-        let active = if results.contains(&self.s.settings_category) {
-            self.s.settings_category
+        let active = if results.contains(&self.d.settings_category) {
+            self.d.settings_category
         } else {
             results
                 .first()
@@ -92,38 +96,83 @@ impl Ui<'_> {
         };
 
         let tabs_el = (!results.is_empty()).then(|| {
-            self.page_tabs(
-                "settings-tabs",
-                "Settings",
-                results.iter().copied().map(|category| {
-                    let icon: &'static Icon = match category {
-                        SettingsCategory::General => &SETTINGS_GEAR,
-                        SettingsCategory::Transfers => &FOLDER,
-                        SettingsCategory::Network => &MONITOR,
-                        SettingsCategory::About => &INFO,
-                    };
-                    (
-                        category.label(),
-                        Some(icon),
-                        category == active,
-                        Action::SettingsCategory(category),
-                    )
-                }),
-            )
+            let mut bar = row()
+                .flex_wrap()
+                .justify_between()
+                .gap(px(8.))
+                .child(self.page_tabs(
+                    "settings-tabs",
+                    results.iter().copied().map(|category| {
+                        let icon = match category {
+                            SettingsCategory::General => SETTINGS,
+                            SettingsCategory::Transfers => FOLDER,
+                            SettingsCategory::Network => PC,
+                            SettingsCategory::About => INFO,
+                        };
+                        (
+                            category.label(),
+                            Some(icon),
+                            category == active,
+                            Action::SettingsCategory(category),
+                        )
+                    }),
+                ));
+            if !query.is_empty() {
+                bar = bar.child(
+                    row()
+                        .gap(px(6.))
+                        .flex_shrink_0()
+                        .child(self.xsmall(
+                            format!(
+                                "{} {} matching",
+                                results.len(),
+                                if results.len() == 1 {
+                                    "category"
+                                } else {
+                                    "categories"
+                                }
+                            ),
+                            self.p.text_muted,
+                        ))
+                        .child(
+                            controls::button(
+                                "clear-settings-filter",
+                                "Clear",
+                                ButtonVariant::Ghost,
+                                self.p,
+                            )
+                            .tab_stop(!self.inert)
+                            .on_click(self.cx.listener(
+                                |this, _, w, cx| {
+                                    this.search.update(cx, |input, cx| input.clear(w, cx));
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                );
+            }
+            bar
         });
 
         let pane_body = if results.is_empty() {
             self.empty_state(
-                &crate::art::MAGNIFYING_GLASS,
+                MAGNIFYING_GLASS,
                 "No settings found",
                 "Try a different search term.",
             )
-            .child(self.button(
-                "Clear search",
-                None,
-                Action::SettingsCategory(self.s.settings_category),
-                false,
-            ))
+            .child(
+                controls::button(
+                    "clear-settings-search",
+                    "Clear search",
+                    ButtonVariant::Neutral,
+                    self.p,
+                )
+                .tab_stop(!self.inert)
+                .on_click(self.cx.listener(|this, _, w, cx| {
+                    this.search.update(cx, |input, cx| input.clear(w, cx));
+                    cx.notify();
+                })),
+            )
         } else {
             match active {
                 SettingsCategory::General => self.settings_general(prefs),
@@ -135,53 +184,47 @@ impl Ui<'_> {
 
         let content = col()
             .w_full()
-            .max_w(820.0)
-            .gap(16.0)
+            .max_w(px(820.))
+            .pb(px(24.))
+            .gap(px(16.))
             .child(
                 row()
-                    .wrap()
+                    .flex_wrap()
                     .justify_between()
-                    .center_y()
-                    .gap(12.0)
+                    .gap(px(12.))
                     .child(self.page_title("Settings"))
-                    .child(self.search_field()),
+                    .child(
+                        div()
+                            .w(px(220.))
+                            .debug_selector(|| "settings-search".into())
+                            .child(self.d.search.clone()),
+                    ),
             )
             .children(tabs_el)
             .child(pane_body);
-        super::scroll_page(self.k, "settings-scroll".into(), content)
+
+        scroll::viewport(
+            div()
+                .id("settings-scroll")
+                .flex()
+                .flex_col()
+                .items_center()
+                .px(px(24.))
+                .py(px(18.))
+                .child(content),
+            &self.d.settings_scroll,
+            self.p.text_faint,
+        )
+        .flex_1()
     }
 
-    fn settings_general(&self, prefs: &Prefs) -> El {
-        let interface = self
-            .panel()
-            .child(self.segmented_row(
-                "Appearance",
-                "Choose a color theme or follow Windows.",
-                vec![
-                    (
-                        Appearance::System.label(),
-                        prefs.appearance == Appearance::System,
-                        Action::SelectAppearance(Appearance::System),
-                    ),
-                    (
-                        Appearance::Light.label(),
-                        prefs.appearance == Appearance::Light,
-                        Action::SelectAppearance(Appearance::Light),
-                    ),
-                    (
-                        Appearance::Dark.label(),
-                        prefs.appearance == Appearance::Dark,
-                        Action::SelectAppearance(Appearance::Dark),
-                    ),
-                ],
-            ))
-            .child(self.divider())
-            .child(self.toggle_row(
-                "Reduce motion",
-                "Limit animations. Tethr also follows Windows motion settings.",
-                prefs.reduce_motion,
-                Action::ReduceMotion,
-            ));
+    fn settings_general(&self, prefs: &Prefs) -> Div {
+        let interface = self.panel().child(self.toggle_row(
+            "Reduce motion",
+            "Limit animations. Tethr also follows Windows motion settings.",
+            prefs.reduce_motion,
+            Action::ReduceMotion,
+        ));
 
         let windows = self
             .panel()
@@ -207,33 +250,34 @@ impl Ui<'_> {
             ));
 
         col()
-            .gap(18.0)
+            .gap(px(18.))
             .child(self.setting_group("Interface", interface))
             .child(self.setting_group("Windows integration", windows))
     }
 
-    fn settings_transfers(&self, prefs: &Prefs) -> El {
-        let free_label = self.s.free.map_or_else(
+    fn settings_transfers(&self, prefs: &Prefs) -> Div {
+        let free_label = self.d.free.map_or_else(
             || prefs.dir.display().to_string(),
             |free| format!("{} · {} available", prefs.dir.display(), bytes(free)),
         );
         let destination_row = self.setting_row(
             "Save location",
             free_label,
-            self.button("Browse", None, Action::Destination, false),
+            self.button("settings-dest", "Browse", None, Action::Destination, false),
         );
 
         let behavior = self
             .panel()
-            .child(destination_row.help(prefs.dir.display().to_string()))
+            .child(destination_row)
             .child(self.divider())
             .child(self.setting_row(
                 "Existing files",
                 "When a file has the same name.",
-                self.policy_picker(prefs.conflict, Action::DefaultConflict),
+                self.policy_picker("default-conflict", prefs.conflict, Action::DefaultConflict),
             ))
             .child(self.divider())
             .child(self.segmented_row(
+                "settings-units",
                 "Primary speed unit",
                 "Show throughput in megabytes or gigabits per second.",
                 vec![
@@ -245,21 +289,27 @@ impl Ui<'_> {
         let maintenance = self.panel().child(self.setting_row(
             "Unfinished downloads",
             "Delete partial staging files left behind by cancelled transfers.",
-            self.button("Discard…", None, Action::DiscardPartials, false),
+            self.button(
+                "discard-partials",
+                "Discard…",
+                None,
+                Action::DiscardPartials,
+                false,
+            ),
         ));
 
         col()
-            .gap(18.0)
+            .gap(px(18.))
             .child(self.setting_group("Destination and defaults", behavior))
             .child(self.setting_group("Maintenance", maintenance))
     }
 
-    fn settings_network(&self, prefs: &Prefs) -> El {
-        let active = self.s.link.running();
+    fn settings_network(&self, prefs: &Prefs) -> Div {
+        let active = self.d.link.running();
         let (status, variant, detail) = match active {
             Some(a) if !a.peers.is_empty() => (
                 "Connected",
-                rune_kit::BadgeVariant::Success,
+                BadgeVariant::Success,
                 if a.ready {
                     format!("{} · {}:{}", prefs.name, a.adapter.ip, a.port)
                 } else {
@@ -268,66 +318,80 @@ impl Ui<'_> {
             ),
             Some(a) if a.ready => (
                 "Listening",
-                rune_kit::BadgeVariant::Accent,
+                BadgeVariant::Accent,
                 format!("{} · {}:{}", prefs.name, a.adapter.ip, a.port),
             ),
-            Some(_) => (
-                "Starting…",
-                rune_kit::BadgeVariant::Neutral,
-                prefs.name.clone(),
-            ),
-            None => (
-                "Offline",
-                rune_kit::BadgeVariant::Neutral,
-                prefs.name.clone(),
-            ),
+            Some(_) => ("Starting…", BadgeVariant::Neutral, prefs.name.clone()),
+            None => ("Offline", BadgeVariant::Neutral, prefs.name.clone()),
         };
-        let status_badge = rune_kit::Badge::new(status).variant(variant).build(self.k);
+        let status_badge = controls::badge(status, variant, self.p);
+        let dev_text = self.d.device.read(self.cx).text().trim();
+        let dev_error = if dev_text.is_empty() {
+            Some("Enter a device name.")
+        } else if !is_valid_device_name(dev_text) {
+            Some("Use up to 64 printable characters.")
+        } else {
+            None
+        };
+        let port_text = self.d.port.read(self.cx).text().trim();
+        let port_error = match port_text.parse::<u16>() {
+            Ok(p) if p >= 1024 => None,
+            _ => Some("Use a port from 1024 to 65535."),
+        };
+
+        let mut dev_col = col()
+            .gap(px(6.))
+            .flex_1()
+            .min_w(px(180.))
+            .child(self.section("Device name"))
+            .child(
+                div()
+                    .debug_selector(|| "device-name".into())
+                    .child(self.d.device.clone()),
+            );
+        if let Some(err) = dev_error {
+            dev_col = dev_col.child(
+                self.xsmall(err, self.p.danger.fg)
+                    .debug_selector(|| "device-name-error".into()),
+            );
+        }
+
+        let mut port_col = col()
+            .gap(px(6.))
+            .w(px(148.))
+            .child(self.section("Server port"))
+            .child(
+                div()
+                    .debug_selector(|| "server-port".into())
+                    .child(self.d.port.clone()),
+            );
+        if let Some(err) = port_error {
+            port_col = port_col.child(
+                self.xsmall(err, self.p.danger.fg)
+                    .debug_selector(|| "server-port-error".into()),
+            );
+        }
+
         let identity = self
             .panel()
-            .child(
-                self.setting_row("Server status", detail, status_badge)
-                    .key("server-status"),
-            )
+            .child(self.setting_row("Server status", detail, status_badge))
             .child(self.divider())
             .child(
                 col()
-                    .px(16.0)
-                    .py(14.0)
-                    .gap(10.0)
+                    .px(px(16.))
+                    .py(px(14.))
+                    .gap(px(10.))
                     .child(
                         row()
-                            .wrap()
-                            .items_end()
-                            .gap(14.0)
-                            .child(
-                                col()
-                                    .gap(6.0)
-                                    .grow(1.0)
-                                    .min_w(180.0)
-                                    .child(txt(
-                                        "Device name",
-                                        self.k.ty.text_xsmall_medium,
-                                        self.k.c.text_muted,
-                                    ))
-                                    .child(self.device_field()),
-                            )
-                            .child(
-                                col()
-                                    .gap(6.0)
-                                    .w(128.0)
-                                    .child(txt(
-                                        "Server port",
-                                        self.k.ty.text_xsmall_medium,
-                                        self.k.c.text_muted,
-                                    ))
-                                    .child(self.port_field()),
-                            ),
+                            .flex_wrap()
+                            .items_start()
+                            .gap(px(14.))
+                            .child(dev_col)
+                            .child(port_col),
                     )
-                    .child(txt(
+                    .child(self.xsmall(
                         "Visible to nearby laptops on your network. Changes apply automatically when idle.",
-                        self.k.ty.text_xsmall,
-                        self.k.c.text_muted,
+                        self.p.text_muted,
                     )),
             );
 
@@ -347,73 +411,89 @@ impl Ui<'_> {
         if trusted.is_empty() {
             trust = trust.child(self.divider()).child(
                 row()
-                    .px(16.0)
-                    .py(12.0)
-                    .gap(10.0)
-                    .center_y()
-                    .child(glyph(&SHIELD, 15.0, self.k.c.icon_faint))
-                    .child(txt(
-                        "Paired laptops will appear here.",
-                        self.k.ty.text_xsmall,
-                        self.k.c.text_faint,
-                    )),
+                    .px(px(16.))
+                    .py(px(12.))
+                    .gap(px(10.))
+                    .child(glyph(SHIELD, 15., self.p.icon_faint))
+                    .child(self.xsmall("Paired laptops will appear here.", self.p.text_faint)),
             );
         } else {
             for (i, (id, name)) in trusted.into_iter().enumerate() {
-                trust = trust.child(self.divider()).child(
-                    self.setting_row(
-                        name.clone(),
-                        format!("{}…", id.chars().take(12).collect::<String>()),
-                        self.button("Forget", None, Action::Forget(id.clone()), false)
-                            .key(format!("forget-{i}")),
+                trust = trust.child(self.divider()).child(self.setting_row(
+                    name.clone(),
+                    format!("{}…", id.chars().take(12).collect::<String>()),
+                    self.button(
+                        SharedString::from(format!("forget-{i}")),
+                        "Forget",
+                        None,
+                        Action::Forget(id.clone()),
+                        false,
                     ),
-                );
+                ));
             }
         }
 
         col()
-            .gap(18.0)
+            .gap(px(18.))
             .child(self.setting_group("Device and server", identity))
             .child(self.setting_group("Trust and pairing", trust))
     }
 
-    fn settings_about(&self) -> El {
-        let shortcut_row = |ui: &Ui<'_>, what: &'static str, keys: &'static str| {
+    fn settings_about(&self) -> Div {
+        let shortcut_row = |v: &View<'_, '_>, what: &'static str, keys: &'static str| {
+            let parts: Vec<&str> = keys.split(" + ").collect();
             row()
                 .w_full()
-                .px(16.0)
-                .py(10.0)
-                .gap(12.0)
-                .center_y()
+                .px(px(16.))
+                .py(px(10.))
+                .gap(px(12.))
                 .justify_between()
-                .child(ui.label(what))
-                .child(
-                    rune_kit::Keybind::new(&keys.split(" + ").collect::<Vec<_>>())
-                        .keep_case()
-                        .build(ui.k),
-                )
+                .child(v.label(what))
+                .child(controls::keybind(&parts, v.p))
         };
 
         let app_card = self.panel().child(
             row()
-                .px(16.0)
-                .py(14.0)
+                .px(px(16.))
+                .py(px(14.))
                 .justify_between()
-                .center_y()
-                .gap(12.0)
+                .gap(px(12.))
                 .child(
                     col()
-                        .gap(8.0)
-                        .child(brand_lockup(self.dark))
+                        .gap(px(8.))
+                        .child(brand_lockup(true))
                         .child(self.sub(format!(
                             "Version {} · Hammerscale",
                             env!("CARGO_PKG_VERSION")
                         )))
-                        .child(self.sub("Encrypted transfers between Windows laptops.")),
+                        .child(self.sub("Encrypted transfers between Windows laptops."))
+                        .child(
+                            row()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(self.sub("Made by"))
+                                .child(
+                                    div()
+                                        .id("author-github")
+                                        .debug_selector(|| "author-github".into())
+                                        .cursor_pointer()
+                                        .focusable()
+                                        .tab_stop(!self.inert)
+                                        .text_size(px(12.))
+                                        .line_height(px(16.))
+                                        .text_color(self.p.info.fg)
+                                        .hover(|s| s.underline())
+                                        .on_click(self.cx.listener(|_, _, _, cx| {
+                                            cx.open_url("https://github.com/qaizxr");
+                                        }))
+                                        .child("Qaiser Farooq"),
+                                ),
+                        ),
                 )
                 .child(self.button(
+                    "export-diag",
                     "Export diagnostics",
-                    Some(&crate::art::DOWNLOAD),
+                    Some(DOWNLOAD),
                     Action::Export,
                     false,
                 )),
@@ -425,9 +505,8 @@ impl Ui<'_> {
             ("Settings", "Ctrl + ,"),
             ("Transfers", "Ctrl + T"),
             ("History", "Ctrl + H"),
-            ("Toggle sidebar", "Ctrl + B"),
             ("Search History or Settings", "Ctrl + F"),
-            ("Back / Close", "Esc"),
+            ("Close dialog", "Esc"),
             ("Next control", "Tab"),
             ("Activate focused control", "Enter"),
         ]
@@ -441,7 +520,7 @@ impl Ui<'_> {
         }
 
         col()
-            .gap(18.0)
+            .gap(px(18.))
             .child(self.setting_group("Application", app_card))
             .child(self.setting_group("Keyboard shortcuts", shortcuts))
     }

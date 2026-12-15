@@ -16,7 +16,7 @@ pub enum LinkKind {
 impl LinkKind {
     pub const PRIORITY: [Self; 3] = [Self::Ethernet, Self::Usb, Self::Wifi];
 
-    pub fn adapter<'a>(self, adapters: &'a [Adapter]) -> Option<&'a Adapter> {
+    pub fn adapter(self, adapters: &[Adapter]) -> Option<&Adapter> {
         adapters.iter().find(|a| a.kind == self)
     }
 
@@ -121,16 +121,27 @@ pub fn list() -> Result<Vec<Adapter>> {
             buffer.resize((size as usize).div_ceil(8), 0);
             match GetAdaptersAddresses(
                 AF_INET as u32,
-                0,
+                GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
                 null(),
                 buffer.as_mut_ptr().cast(),
                 &mut size,
             ) {
                 ERROR_SUCCESS => break,
-                ERROR_BUFFER_OVERFLOW => continue,
+                ERROR_BUFFER_OVERFLOW => {
+                    if size == 0 {
+                        return Ok(result);
+                    }
+                    continue;
+                }
                 ERROR_NO_DATA => return Ok(result),
                 n => return Err(std::io::Error::from_raw_os_error(n as i32).into()),
             }
+        }
+        if buffer.is_empty()
+            || (size as usize) < size_of::<IP_ADAPTER_ADDRESSES_LH>()
+            || buffer.len() * size_of::<u64>() < size_of::<IP_ADAPTER_ADDRESSES_LH>()
+        {
+            return Ok(result);
         }
         let mut next = buffer.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
         while let Some(adapter) = next.as_ref() {
@@ -162,17 +173,23 @@ pub fn list() -> Result<Vec<Adapter>> {
             let mut addr = adapter.FirstUnicastAddress;
             while let Some(entry) = addr.as_ref() {
                 addr = entry.Next;
-                if (entry.Address.iSockaddrLength as usize) < size_of::<SOCKADDR_IN>() {
+                if entry.Address.iSockaddrLength < size_of::<SOCKADDR_IN>() as i32
+                    || entry.Address.lpSockaddr.is_null()
+                {
                     continue;
                 }
-                let Some(sock) = entry.Address.lpSockaddr.cast::<SOCKADDR_IN>().as_ref() else {
-                    continue;
-                };
+                // lpSockaddr is *mut SOCKADDR (2-byte aligned); read_unaligned avoids
+                // 4-byte alignment UB when interpreting it as SOCKADDR_IN.
+                let sock = std::ptr::read_unaligned(entry.Address.lpSockaddr.cast::<SOCKADDR_IN>());
                 if sock.sin_family != AF_INET {
                     continue;
                 }
                 let ip = Ipv4Addr::from(sock.sin_addr.S_un.S_addr.to_ne_bytes());
-                if ip.is_loopback() || ip.is_unspecified() || entry.OnLinkPrefixLength == 0 {
+                if ip.is_loopback()
+                    || ip.is_unspecified()
+                    || entry.OnLinkPrefixLength == 0
+                    || entry.OnLinkPrefixLength > 32
+                {
                     continue;
                 }
                 result.push(Adapter {

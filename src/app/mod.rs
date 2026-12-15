@@ -4,25 +4,45 @@ mod events;
 use crate::{
     direct::{self, DirectEvent, DirectPicker},
     link::{ActiveServer, LinkState},
-    prefs::{
-        Appearance, HistoryFilter, MenuId, Prefs, Record, SettingsCategory, SpeedTab, storage,
-    },
+    prefs::{HistoryFilter, MenuId, Prefs, Record, SettingsCategory, SpeedTab, storage},
     review::{self, StagedSelection},
     shell::{self, Integration},
     transfers::{DiskBench, TransferManager},
 };
-use rune::TextEdit;
-use tethr::{
-    adapters::{self, Adapter, LinkKind},
-    network::Event,
-    transfer::{self, Conflict},
-};
+use gpui::{Context, Entity, Window, prelude::*};
 use std::{
     net::SocketAddrV4,
-    path::PathBuf,
-    sync::mpsc,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
+use tethr::{
+    adapters::{self, Adapter, LinkKind},
+    components::{InputAppearance, InputEvent, TextInput},
+    transfer::{self, Conflict},
+};
+
+const INVALID_FIELD_MSG: &str = "Enter a short device name and a port from 1024 to 65535.";
+
+fn free_space(dir: &Path) -> Option<u64> {
+    dir.ancestors().find_map(|p| fs2::available_space(p).ok())
+}
+
+fn adapters_structurally_equal(a: &[Adapter], b: &[Adapter]) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.matches_endpoint(y))
+}
+
+pub(super) struct DialogGuard(Arc<AtomicBool>);
+
+impl Drop for DialogGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -42,6 +62,7 @@ pub enum Page {
 pub enum Action {
     DirectSearch,
     DirectConnect(String),
+    WifiSettings,
     CancelDirect,
     DiscardPartials,
     ConfirmDiscard,
@@ -52,11 +73,11 @@ pub enum Action {
     Integration(Integration),
     Export,
     Page(Page),
-    Back,
     Start(Adapter),
     SettingsCategory(SettingsCategory),
     CheckConnection(LinkKind),
     SetupSpeed,
+    CopyAddress,
     Connect(SocketAddrV4),
     Manual,
     Choose(usize),
@@ -82,11 +103,9 @@ pub enum Action {
     ClearHistory,
     Retry(usize),
     Folder(PathBuf),
-    SelectAppearance(Appearance),
     Menu(MenuId),
     ReduceMotion,
     ToggleNetwork,
-    ToggleSidebar,
     ToggleFiles(u64),
     Forget(String),
     Auto,
@@ -95,49 +114,52 @@ pub enum Action {
     Refresh,
     Reorder(usize),
     RemoveQueued(usize),
-    RunQueue,
+    RunQueued(usize),
 }
 
 pub enum Local {
-    Disk(PathBuf, Result<String, String>),
+    Paths(Vec<PathBuf>),
+    Dir(PathBuf),
+    Disk(u64, PathBuf, Result<String, String>),
     Refreshed {
-        adapters: Vec<Adapter>,
+        generation: u64,
+        adapters: Result<Vec<Adapter>, String>,
         free: Option<u64>,
     },
     Scan(u64, Result<review::Selection, String>),
-    Message(String),
+    Message {
+        text: String,
+        error: bool,
+    },
 }
 
 pub const SIDEBAR_EXPANDED_WIDTH: f32 = 216.;
-pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 56.;
-/// The navigation pane auto-collapses below this viewport width (DESIGN.md).
-pub const SIDEBAR_AUTO_COLLAPSE_WIDTH: f32 = 920.;
 
 pub struct Desktop {
+    pub page_focus: gpui::FocusHandle,
     pub shell: shell::Shell,
     pub prefs: Prefs,
     pub page: Page,
-    /// Synthetic connection state for the headless renderer only.
-    pub preview: crate::scenes::Preview,
+    pub rendered_route: Option<(Page, bool)>,
     pub settings_category: SettingsCategory,
     pub open_menu: Option<MenuId>,
-    pub search: TextEdit,
-    pub history_search: TextEdit,
-    pub manual: TextEdit,
-    pub device: TextEdit,
-    pub port: TextEdit,
+    pub content_scroll: gpui::ScrollHandle,
+    pub settings_scroll: gpui::ScrollHandle,
+    pub search: Entity<TextInput>,
+    pub history_search: Entity<TextInput>,
+    pub manual: Entity<TextInput>,
+    pub device: Entity<TextInput>,
+    pub port: Entity<TextInput>,
     pub network_details: bool,
-    pub sidebar_collapsed: bool,
     pub setup_speed: bool,
     pub edits: Option<Instant>,
     pub confirm_discard: bool,
-    /// Set by the tray Quit item: the next close request proceeds instead of
-    /// hiding to the tray.
-    pub quit_requested: bool,
+    pub copy_addr_until: Option<Instant>,
     pub link: LinkState,
     pub direct: DirectPicker,
     pub adapters: Vec<Adapter>,
     pub message: String,
+    pub message_is_error: bool,
     pub connection_help: Option<LinkKind>,
     pub staged: StagedSelection,
     pub transfers: TransferManager,
@@ -145,50 +167,171 @@ pub struct Desktop {
     pub(super) tx: mpsc::Sender<Local>,
     last_refresh: Instant,
     refresh_in_flight: bool,
+    refresh_gen: u64,
+    pub(super) disk_gen: u64,
+    dialog_open: Arc<AtomicBool>,
     pub free: Option<u64>,
     pub speed_tab: SpeedTab,
     pub history_filter: HistoryFilter,
     pub disk: DiskBench,
-    /// Transient copied-confirmation state for the local address copy button.
-    pub copy_addr: rune_kit::CopyButtonState,
-    /// Sequence guard for the async launch-at-sign-in update.
-    pub login_seq: u64,
-    /// Last laid-out window size, kept by the root element's `on_layout`.
-    pub last_size: (f32, f32),
-    /// Set at startup so background work (login item) can post updates.
-    pub app_handle: Option<rune::AppHandle<Desktop>>,
 }
 
 impl Desktop {
-    pub fn new(prefs: Prefs, cli_paths: Vec<PathBuf>) -> Self {
+    pub fn new(
+        mut prefs: Prefs,
+        cli_paths: Vec<PathBuf>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        if !cfg!(test) {
+            shell::remove_legacy_startup();
+            prefs.startup = shell::is_startup_enabled();
+            prefs.explorer = crate::prefs::is_explorer_enabled();
+        }
         let (tx, local) = mpsc::channel();
-        let mut prefs = prefs;
+        let make_field = |text: &str,
+                          placeholder: &str,
+                          appearance: InputAppearance,
+                          w: &mut Window,
+                          cx: &mut Context<Self>| {
+            let e = cx.new(|cx| TextInput::new(placeholder, appearance, cx));
+            if !text.is_empty() {
+                e.update(cx, |input, cx| input.set_content(text.to_owned(), w, cx));
+            }
+            e
+        };
+        let manual = make_field(
+            "",
+            &format!("192.168.1.24:{}", prefs.port),
+            InputAppearance::Desktop,
+            w,
+            cx,
+        );
+        let device = make_field(&prefs.name, "Device name", InputAppearance::Desktop, w, cx);
+        let port = make_field(
+            &prefs.port.to_string(),
+            "47321",
+            InputAppearance::Desktop,
+            w,
+            cx,
+        );
+        let search = make_field("", "Search settings", InputAppearance::Search, w, cx);
+        let history_search = make_field("", "Search history", InputAppearance::Search, w, cx);
+
+        for f in [&device, &port] {
+            cx.subscribe(f, |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Changed => {
+                    this.edits = Some(Instant::now());
+                    cx.notify();
+                }
+                InputEvent::Submit => {
+                    this.edits = None;
+                    if this.apply_field_edits(cx) {
+                        this.restart_server_in_place();
+                    }
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
+        cx.subscribe_in(&manual, w, |this, _, event: &InputEvent, w, cx| {
+            if matches!(event, InputEvent::Submit) {
+                this.act(Action::Manual, w, cx);
+            }
+        })
+        .detach();
+        for f in [&search, &history_search] {
+            cx.subscribe(f, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Changed) {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                let cadence = this
+                    .read_with(cx, |this, _| this.poll_cadence())
+                    .unwrap_or(Duration::from_millis(83));
+                cx.background_executor().timer(cadence).await;
+                if this
+                    .update(cx, |this, cx| {
+                        let mut dirty = false;
+                        if this
+                            .edits
+                            .is_some_and(|time| time.elapsed() >= Duration::from_millis(600))
+                        {
+                            this.edits = None;
+                            if this.apply_field_edits(cx) {
+                                this.restart_server_in_place();
+                            }
+                            dirty = true;
+                        }
+                        if this
+                            .copy_addr_until
+                            .is_some_and(|until| Instant::now() >= until)
+                        {
+                            this.copy_addr_until = None;
+                            dirty = true;
+                        }
+                        dirty |= this.poll();
+                        if dirty {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let weak = cx.weak_entity();
+        w.on_window_should_close(cx, move |w, cx| {
+            weak.update(cx, |this, cx| {
+                let quitting = this.shell.take_quit_requested();
+                if !quitting && (this.transfers.has_active() || this.prefs.background) {
+                    this.shell.hide(w);
+                    false
+                } else {
+                    if this.edits.take().is_some() {
+                        this.apply_field_edits(cx);
+                    }
+                    this.persist_window_and_prefs(w);
+                    true
+                }
+            })
+            .unwrap_or(true)
+        });
+
         let pending = std::mem::take(&mut prefs.pending);
-        let device = TextEdit::new(prefs.name.clone());
-        let port = TextEdit::new(prefs.port.to_string());
-        let last_size = (prefs.width, prefs.height);
         let mut this = Self {
-            shell: shell::Shell::new(),
+            page_focus: cx.focus_handle(),
+            shell: shell::Shell::new(w),
             prefs,
             page: Page::Home,
-            preview: Default::default(),
+            rendered_route: None,
             settings_category: SettingsCategory::General,
             open_menu: None,
-            search: TextEdit::new(""),
-            history_search: TextEdit::new(""),
-            manual: TextEdit::new(""),
+            content_scroll: gpui::ScrollHandle::new(),
+            settings_scroll: gpui::ScrollHandle::new(),
+            search,
+            history_search,
+            manual,
             device,
             port,
             network_details: false,
-            sidebar_collapsed: false,
             setup_speed: false,
             edits: None,
             confirm_discard: false,
-            quit_requested: false,
+            copy_addr_until: None,
             link: LinkState::default(),
             direct: DirectPicker::default(),
             adapters: Vec::new(),
             message: String::new(),
+            message_is_error: false,
             connection_help: None,
             staged: StagedSelection::new(cli_paths),
             transfers: TransferManager::new(pending),
@@ -196,34 +339,62 @@ impl Desktop {
             tx,
             last_refresh: Instant::now(),
             refresh_in_flight: false,
+            refresh_gen: 0,
+            disk_gen: 0,
+            dialog_open: Arc::new(AtomicBool::new(false)),
             free: None,
             speed_tab: SpeedTab::Network,
             history_filter: HistoryFilter::All,
             disk: DiskBench::Idle,
-            copy_addr: rune_kit::CopyButtonState::new(),
-            login_seq: 0,
-            last_size,
-            app_handle: None,
         };
         this.refresh();
         this.rescan();
         this
     }
 
-    /// Whether the sidebar should be shown expanded at this viewport width:
-    /// manually expanded and at or above the auto-collapse breakpoint.
-    pub fn sidebar_expanded_for_width(&self, viewport_width: f32) -> bool {
-        !self.sidebar_collapsed && viewport_width >= SIDEBAR_AUTO_COLLAPSE_WIDTH
+    pub fn set_info(&mut self, msg: impl Into<String>) {
+        self.message = msg.into();
+        self.message_is_error = false;
     }
 
-    /// Adaptive sleep cadence for the background poll loop: 83 ms during live transfers,
-    /// discovery, pairing, or edits; 250 ms while passively listening; 500 ms when idle.
+    pub fn set_error(&mut self, msg: impl Into<String>) {
+        self.message = msg.into();
+        self.message_is_error = true;
+    }
+
+    pub fn clear_message(&mut self) {
+        self.message.clear();
+        self.message_is_error = false;
+    }
+
+    pub fn has_blocking_modal(&self) -> bool {
+        self.link.has_modal() || self.direct.is_open() || self.confirm_discard
+    }
+
+    pub(super) fn try_open_dialog(&self) -> Option<DialogGuard> {
+        if self
+            .dialog_open
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            Some(DialogGuard(self.dialog_open.clone()))
+        } else {
+            None
+        }
+    }
+
+    pub fn is_address_copied(&self) -> bool {
+        self.copy_addr_until
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Adaptive sleep cadence for the background poll loop.
     pub fn poll_cadence(&self) -> Duration {
         let interactive = self.transfers.has_active()
             || self.direct.is_busy()
             || self.disk.is_running()
             || self.edits.is_some()
-            || self.copy_addr.is_copied()
+            || self.is_address_copied()
             || matches!(self.staged.state, crate::review::ScanState::Scanning(_))
             || self.link.running().is_some_and(|a| {
                 !a.ready
@@ -251,26 +422,30 @@ impl Desktop {
         }
     }
 
-    pub fn navigate(&mut self, page: Page) {
+    pub fn navigate(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
         if self.page != page {
             self.page = page;
+            self.content_scroll.set_offset(Default::default());
+            w.focus(&self.page_focus, cx);
         }
     }
 
     /// Validate and save Device name / Server port. Returns `true` if either changed.
-    pub fn apply_field_edits(&mut self) -> bool {
-        let name = self.device.text.trim().to_owned();
-        let port = self.port.text.trim().parse::<u16>().unwrap_or(0);
-        if name.is_empty() || name.len() > 64 || name.chars().any(char::is_control) || port < 1024
-        {
-            self.message = "Enter a short device name and a port from 1024 to 65535.".into();
+    pub fn apply_field_edits(&mut self, cx: &Context<Self>) -> bool {
+        let name = self.device.read(cx).text().trim().to_owned();
+        let port = self.port.read(cx).text().trim().parse::<u16>().unwrap_or(0);
+        if !crate::prefs::is_valid_device_name(&name) || port < 1024 {
+            self.set_error(INVALID_FIELD_MSG);
             return false;
+        }
+        if self.message == INVALID_FIELD_MSG {
+            self.clear_message();
         }
         if name != self.prefs.name || port != self.prefs.port {
             self.prefs.name = name;
             self.prefs.port = port;
             self.link.clear_backoff();
-            self.message.clear();
+            self.clear_message();
             self.save();
             return true;
         }
@@ -280,13 +455,25 @@ impl Desktop {
     pub fn save(&mut self) {
         self.prefs.pending = self.transfers.pending_for_save();
         if let Err(e) = self.prefs.save() {
-            self.message = format!("Could not save preferences. {e}")
+            self.set_error(format!("Could not save preferences. {e}"));
         }
     }
 
-    pub(super) fn persist_window_and_prefs(&mut self, size: (f32, f32)) {
-        self.prefs.width = size.0;
-        self.prefs.height = size.1;
+    fn capture_window_size(&mut self, w: &Window) {
+        if w.is_maximized() {
+            return;
+        }
+        let sz = w.viewport_size();
+        let width: f32 = sz.width.into();
+        let height: f32 = sz.height.into();
+        if width.is_finite() && height.is_finite() && width >= 200. && height >= 200. {
+            self.prefs.width = width;
+            self.prefs.height = height;
+        }
+    }
+
+    pub(super) fn persist_window_and_prefs(&mut self, w: &Window) {
+        self.capture_window_size(w);
         self.save();
     }
 
@@ -296,12 +483,18 @@ impl Desktop {
         }
         self.last_refresh = Instant::now();
         self.refresh_in_flight = true;
+        self.refresh_gen = self.refresh_gen.wrapping_add(1);
+        let generation = self.refresh_gen;
         let tx = self.tx.clone();
         let dir = self.prefs.dir.clone();
         std::thread::spawn(move || {
-            let adapters = adapters::list().unwrap_or_default();
-            let free = dir.ancestors().find_map(|p| fs2::available_space(p).ok());
-            let _ = tx.send(Local::Refreshed { adapters, free });
+            let adapters = adapters::list().map_err(|e| e.to_string());
+            let free = free_space(&dir);
+            let _ = tx.send(Local::Refreshed {
+                generation,
+                adapters,
+                free,
+            });
         });
     }
 
@@ -321,9 +514,14 @@ impl Desktop {
     }
 
     pub fn add_paths(&mut self, paths: Vec<PathBuf>) {
-        self.staged.append_unique(paths);
-        self.rescan();
-        if !self.link.peers().is_empty() {
+        if paths.is_empty() {
+            return;
+        }
+        let added = self.staged.append_unique(paths);
+        if added > 0 {
+            self.rescan();
+        }
+        if !self.link.peers().is_empty() && !self.staged.is_empty() {
             self.page = Page::Send;
         }
     }
@@ -381,7 +579,11 @@ impl Desktop {
         navigate: bool,
     ) -> bool {
         if let Some(active) = self.link.running() {
-            if active.adapter.matches_endpoint(&adapter) && direct_session.is_none() {
+            if active.adapter.matches_endpoint(&adapter)
+                && active.port == self.prefs.port
+                && active.name == self.prefs.name
+                && direct_session.is_none()
+            {
                 if navigate {
                     self.page = self.home();
                 }
@@ -389,6 +591,12 @@ impl Desktop {
             }
             self.tear_down_server(None, None, false);
         }
+        // Invalidate any in-flight adapter enumeration snapshot so a stale
+        // pre-Wi-Fi-Direct refresh cannot tear down the newly started server.
+        self.refresh_gen = self.refresh_gen.wrapping_add(1);
+        self.refresh_in_flight = false;
+        self.last_refresh = Instant::now();
+
         match ActiveServer::start(
             adapter,
             self.prefs.port,
@@ -399,7 +607,7 @@ impl Desktop {
         ) {
             Ok((active, warning)) => {
                 if let Some(msg) = warning {
-                    self.message = msg;
+                    self.set_info(msg);
                 }
                 self.network_details = false;
                 self.link = LinkState::Running(Box::new(active));
@@ -411,7 +619,7 @@ impl Desktop {
             Err(e) => {
                 self.link.go_offline(None, Some(Duration::from_secs(5)));
                 if navigate || self.message.is_empty() {
-                    self.message = e.to_string();
+                    self.set_error(e.to_string());
                 }
                 false
             }
@@ -419,22 +627,37 @@ impl Desktop {
     }
 
     pub fn restart_server_in_place(&mut self) {
+        let has_interaction = self.link.has_pending_interaction();
         let Some(active) = self.link.running_mut() else {
             self.ensure_auto_server();
             return;
         };
-        if self.transfers.has_active_or_queued() {
+        if self.transfers.has_active_or_queued() || has_interaction {
             active.pending_restart = true;
-            self.message =
-                "Saved. Network settings will apply once active transfers finish.".into();
+            self.set_info(if self.transfers.has_active_or_queued() {
+                "Saved. Network settings will apply once active transfers finish."
+            } else {
+                "Saved. Network settings will apply once the current prompt is closed."
+            });
             return;
         }
         let adapter = active.adapter.clone();
-        // Move the Wi-Fi Direct session guard out before dropping the old server,
-        // and only keep it alive if the new server starts cleanly.
         let session = active._direct_session.take();
         self.tear_down_server(None, None, false);
-        self.start_server(adapter, session, false);
+        if !self.start_server(adapter, session, false) {
+            self.escape_connected_page();
+        } else if matches!(self.page, Page::Ready | Page::Send | Page::Receive) {
+            self.page = Page::Devices;
+        }
+    }
+
+    pub(super) fn maybe_flush_pending_restart(&mut self) {
+        let ready = self.link.running().is_some_and(|s| s.pending_restart)
+            && !self.transfers.has_active_or_queued()
+            && !self.link.has_pending_interaction();
+        if ready {
+            self.restart_server_in_place();
+        }
     }
 
     pub fn ensure_auto_server(&mut self) {
@@ -444,48 +667,87 @@ impl Desktop {
         let Some(adapter) = self.link.pick_auto_adapter(&self.adapters) else {
             return;
         };
-        if self.start_server(adapter, None, false) && self.message.starts_with("Connection lost.")
-        {
-            self.message.clear();
+        if self.start_server(adapter, None, false) && self.message.starts_with("Connection lost.") {
+            self.clear_message();
         }
     }
 
     pub fn poll(&mut self) -> bool {
         let mut dirty = false;
+        let forwarded = self.shell.take_incoming_paths();
+        if !forwarded.is_empty() {
+            self.add_paths(forwarded);
+            dirty = true;
+        }
         if let Some(ev) = self.direct.poll() {
             dirty = true;
             match ev {
                 DirectEvent::DevicesUpdated => {}
                 DirectEvent::Connected(adapter, session) => {
                     if self.link.is_running() && self.transfers.has_active_or_queued() {
-                        self.message =
-                            "Finish or cancel the active transfer before switching to Wi-Fi Direct."
-                                .into();
+                        self.set_error(
+                            "Finish or cancel the active transfer before switching to Wi-Fi Direct.",
+                        );
                         drop(session);
                     } else {
                         self.start_server(adapter, Some(session), true);
                     }
                 }
                 DirectEvent::Failed(err) => {
-                    self.message = format!("Wi-Fi Direct failed. {err:#}");
+                    self.set_error(format!("Wi-Fi Direct failed. {err:#}"));
                 }
             }
         }
         while let Ok(event) = self.local.try_recv() {
             dirty = true;
             match event {
-                Local::Refreshed { adapters, free } => {
+                Local::Paths(paths) => self.add_paths(paths),
+                Local::Dir(dir) => {
+                    self.disk_gen = self.disk_gen.wrapping_add(1);
+                    self.disk = DiskBench::Idle;
+                    self.prefs.dir = dir;
+                    self.free = free_space(&self.prefs.dir);
+                    if let Some(active) = self.link.running_mut() {
+                        for offer in &mut active.offers {
+                            offer.compared = None;
+                            offer.compared_dir = None;
+                            offer.review_page = 0;
+                            offer.overrides.clear();
+                        }
+                    }
+                    self.save();
+                    self.refresh_gen = self.refresh_gen.wrapping_add(1);
+                    self.refresh_in_flight = false;
+                    self.refresh();
+                }
+                Local::Refreshed {
+                    generation,
+                    adapters,
+                    free,
+                } => {
+                    if generation != self.refresh_gen {
+                        continue;
+                    }
                     self.refresh_in_flight = false;
                     self.free = free;
-                    self.on_adapters(adapters);
+                    if let Ok(adapters) = adapters {
+                        self.on_adapters(adapters);
+                    }
                 }
-                Local::Disk(dir, result) => {
-                    if matches!(&self.disk, DiskBench::Running { dir: d } if *d == dir) {
+                Local::Disk(id, dir, result) => {
+                    if matches!(&self.disk, DiskBench::Running { id: cur, dir: d } if *cur == id && *d == dir)
+                    {
                         self.disk = DiskBench::Finished(result);
                     }
                 }
                 Local::Scan(id, res) => self.staged.apply_scan(id, res),
-                Local::Message(msg) => self.message = msg,
+                Local::Message { text, error } => {
+                    if error {
+                        self.set_error(text);
+                    } else {
+                        self.set_info(text);
+                    }
+                }
             }
         }
         let interval = if self.page == Page::Home { 2 } else { 5 };
@@ -495,23 +757,29 @@ impl Desktop {
         if !self.link.is_running() && !self.adapters.is_empty() {
             self.ensure_auto_server();
         }
-        let events: Vec<Event> = self
-            .link
-            .running()
-            .map(|s| s.server.events.try_iter().collect())
-            .unwrap_or_default();
-        for ev in events {
-            dirty = true;
-            self.event(ev);
+        if let Some(gen_id) = self.link.running().map(|s| s.generation) {
+            while let Some(ev) = self
+                .link
+                .running()
+                .filter(|s| s.generation == gen_id)
+                .and_then(|s| s.server.events.try_recv().ok())
+            {
+                dirty = true;
+                self.event(ev);
+                if self.link.running().map(|s| s.generation) != Some(gen_id) {
+                    break;
+                }
+            }
         }
         if let Some(active) = self.link.running_mut() {
             dirty |= active.tick();
         }
+        self.maybe_flush_pending_restart();
         dirty
     }
 
     fn on_adapters(&mut self, adapters: Vec<Adapter>) {
-        let changed = adapters != self.adapters;
+        let changed = !adapters_structurally_equal(&adapters, &self.adapters);
         let mut dropped_active = false;
         if let Some(active) = self.link.running()
             && !adapters.iter().any(|n| n.ip == active.adapter.ip)
@@ -528,8 +796,7 @@ impl Desktop {
         if !self.link.is_running() {
             self.ensure_auto_server();
             if dropped_active && !self.link.is_running() {
-                self.message =
-                    "Connection lost. Reconnect a network to resume automatically.".into();
+                self.set_error("Connection lost. Reconnect a network to resume automatically.");
             }
         }
     }

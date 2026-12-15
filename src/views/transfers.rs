@@ -1,69 +1,85 @@
 use super::{
     format::{bytes, duration, speed},
-    primitives::{Ui, transfer_icon},
+    primitives::{View, col, row, transfer_icon},
 };
 use crate::{
-    app::{Action, Desktop, Page},
-    art::{CLOSE, DOWNLOAD, FOLDER, UPLOAD},
+    app::{Action, Page},
+    art::{CLOSE, DOWNLOAD, FOLDER, HISTORY, UPLOAD},
     prefs::JobKind,
 };
-use rune::{El, Tx, col, el, row};
+use gpui::{Div, SharedString, div, prelude::*, px};
+use tethr::components::controls::{self, BadgeVariant};
 
-impl Ui<'_> {
-    fn rates(&self, rate: f64) -> El {
+impl View<'_, '_> {
+    fn rates(&self, rate: f64) -> Div {
         row()
-            .gap(12.0)
-            .center_y()
-            .child(self.metric(speed(rate, self.s.prefs.gbits)))
-            .child(self.num_sub(speed(rate, !self.s.prefs.gbits)))
+            .gap(px(12.))
+            .child(self.metric(speed(rate, self.d.prefs.gbits)))
+            .child(self.num_sub(speed(rate, !self.d.prefs.gbits)))
     }
 
-    pub fn transfers(&self) -> El {
-        if self.s.transfers.jobs.is_empty() && self.s.transfers.queue.is_empty() {
-            let (label, page) = if !self.s.staged.is_empty() {
+    pub fn transfers(&self) -> Div {
+        if self.d.transfers.jobs.is_empty() && self.d.transfers.queue.is_empty() {
+            let (label, page) = if !self.d.staged.is_empty() {
                 ("Review selected files", Page::Send)
-            } else if self.s.link.current_peer().is_some() {
+            } else if self.d.link.current_peer().is_some() {
                 ("Send files", Page::Send)
             } else {
-                ("Connect a laptop", self.s.home())
+                ("Connect a laptop", self.d.home())
             };
-            return col().gap(18.0).child(self.page_title("Transfers")).child(
-                self.empty_state(
-                    &DOWNLOAD,
-                    "No transfers",
-                    "Track files you send and receive here.",
-                )
-                .child(self.button(label, None, Action::Page(page), true)),
-            );
+            return col()
+                .w_full()
+                .gap(px(18.))
+                .child(self.page_title("Transfers"))
+                .child(
+                    self.empty_state(
+                        DOWNLOAD,
+                        "No transfers",
+                        "Track files you send and receive here.",
+                    )
+                    .child(self.button(
+                        "empty-transfers-cta",
+                        label,
+                        None,
+                        Action::Page(page),
+                        true,
+                    )),
+                );
         }
-        let units = ["MB/s", "Gbps"];
-        let units_sel = if self.s.prefs.gbits { 1 } else { 0 };
-        let mut list = col().gap(18.0).child(
+
+        let mut list = col().w_full().gap(px(18.)).child(
             row()
                 .justify_between()
-                .center_y()
                 .child(self.page_title("Transfers"))
                 .child(
                     self.segmented(
-                        &units,
-                        Some(units_sel),
-                        |s: &mut Desktop, i, tx: &mut Tx| s.act(Action::SetUnits(i == 1), tx),
+                        "units",
+                        vec![
+                            ("MB/s".into(), !self.d.prefs.gbits, Action::SetUnits(false)),
+                            ("Gbps".into(), self.d.prefs.gbits, Action::SetUnits(true)),
+                        ],
+                        true,
                     )
-                    .key("units"),
+                    .debug_selector(|| "units".into()),
                 ),
         );
 
-        let mut recent = col().gap(14.0);
+        let mut recent = col().gap(px(14.));
         let mut has_recent = false;
-        let newest = self.s.transfers.jobs.iter().rev();
+        let newest = self.d.transfers.jobs.iter().rev();
         let active = newest.clone().filter(|j| j.is_active());
         for j in active.chain(newest.filter(|j| !j.is_active()).take(30)) {
             let finishing = j.kind != JobKind::SpeedTest
-                && j.done == j.total
+                && j.total > 0
+                && j.done >= j.total
                 && j.control.active_time().is_some();
             let benchmark = j.kind == JobKind::SpeedTest;
             let preparing = j.done == 0 && j.samples.is_empty() && !finishing;
-            let frac = (j.done as f32 / j.total.max(1) as f32).min(0.99);
+            let frac = if finishing {
+                1.0
+            } else {
+                (j.done as f32 / j.total.max(1) as f32).clamp(0., 0.99)
+            };
             let subtitle = if benchmark {
                 "Network benchmark".to_owned()
             } else if j.is_active() {
@@ -77,25 +93,32 @@ impl Ui<'_> {
                 )
             };
             let trailing = if !j.is_active() {
-                self.status_pill(j.is_complete())
+                self.status_pill(j.is_complete()).into_any_element()
             } else if j.paused() {
-                rune_kit::Badge::new("Paused")
-                    .variant(rune_kit::BadgeVariant::Warning)
-                    .build(self.k)
-            } else if preparing || finishing {
-                rune_kit::Loader::new()
-                    .size(16.0)
-                    .color(self.k.c.icon_muted)
-                    .essential(true)
-                    .build(self.k)
+                controls::badge("Paused", BadgeVariant::Warning, self.p).into_any_element()
+            } else if finishing {
+                row()
+                    .gap(px(6.))
+                    .flex_shrink_0()
+                    .child(self.loader(("job-spin", j.id as usize), 14.))
+                    .child(controls::badge("Verifying…", BadgeVariant::Accent, self.p))
+                    .into_any_element()
+            } else if preparing {
+                self.loader(("job-spin", j.id as usize), 16.)
             } else if benchmark {
                 self.num_sub(bytes(j.done))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .into_any_element()
             } else {
-                rune_kit::Badge::new(format!("{:.0}%", frac * 100.))
-                    .variant(rune_kit::BadgeVariant::Neutral)
-                    .build(self.k)
+                controls::badge(
+                    format!("{:.0}%", frac * 100.),
+                    BadgeVariant::Neutral,
+                    self.p,
+                )
+                .into_any_element()
             };
-            let mut card = self.card().key(format!("job-{}", j.id)).child(self.media_row(
+            let mut card = self.card().child(self.media_row(
                 self.symbol(transfer_icon(j.kind)),
                 format!("{} · {}", j.kind.label(), j.peer.name),
                 subtitle,
@@ -118,18 +141,32 @@ impl Ui<'_> {
                     card = card.child(self.warning(result.clone()));
                 }
                 if let Some(path) = &j.destination {
+                    let folder_selector = format!("folder{}", j.id);
                     card = card.child(
-                        self.link("Open folder", Some(&FOLDER), Action::Folder(path.clone()))
-                            .key(format!("folder{}", j.id)),
+                        row().child(
+                            self.link(
+                                SharedString::from(folder_selector.clone()),
+                                "Open folder",
+                                Some(FOLDER),
+                                Action::Folder(path.clone()),
+                            )
+                            .ml(px(-10.))
+                            .debug_selector(move || folder_selector.clone()),
+                        ),
                     );
                 }
             } else {
-                let eta = if !j.paused() && j.speed > 0. && j.total > j.done {
-                    let seconds = (j.total - j.done) as f64 / j.speed;
-                    format!("{} left", duration(seconds.ceil()))
-                } else {
-                    String::new()
-                };
+                let eta =
+                    if !j.paused() && j.speed.is_finite() && j.speed >= 1.0 && j.total > j.done {
+                        let seconds = (j.total - j.done) as f64 / j.speed;
+                        if seconds.is_finite() && seconds < 86_400. * 365. {
+                            format!("{} left", duration(seconds.ceil()))
+                        } else {
+                            String::new()
+                        }
+                    } else {
+                        String::new()
+                    };
                 if finishing {
                     card = card.child(self.sub(if j.kind == JobKind::Send {
                         "Waiting for verification…"
@@ -140,21 +177,16 @@ impl Ui<'_> {
                     card = card.child(
                         row()
                             .justify_between()
-                            .center_y()
                             .child(self.rates(j.speed))
                             .child(self.num_sub(eta)),
                     );
                     if j.samples.len() > 1 {
-                        card = card.child(self.graph(j.id, &j.samples));
+                        card = card.child(self.graph(&j.samples));
                     }
                 }
                 if !benchmark && !preparing && j.total > 0 {
                     card = card
-                        .child(
-                            rune_kit::Progress::new(Some(frac))
-                                .build(self.k)
-                                .key(format!("progress{}", j.id)),
-                        )
+                        .child(controls::progress_bar(Some(frac), self.p))
                         .child(
                             row()
                                 .justify_between()
@@ -166,51 +198,61 @@ impl Ui<'_> {
                                 .child(self.num_sub(format!("Item {} of {}", j.index, j.count))),
                         );
                 }
-                card = card.child(self.divider()).child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .child(self.button(
-                            if j.paused() { "Resume" } else { "Pause" },
-                            None,
-                            Action::Pause(j.id),
-                            false,
-                        ))
-                        .child(self.button("Cancel", None, Action::Cancel(j.id), false))
-                        .child(el().grow(1.0))
-                        .child(
-                            self.link(
-                                if j.expanded {
-                                    "Hide details"
-                                } else {
-                                    "Details"
-                                },
-                                Some(&FOLDER),
-                                Action::ToggleFiles(j.id),
-                            )
-                            .key(format!("details-{}", j.id)),
-                        ),
-                );
+                let mut actions = row().gap(px(8.));
+                if !benchmark {
+                    actions = actions.child(self.button(
+                        SharedString::from(format!("pause-{}", j.id)),
+                        if j.paused() { "Resume" } else { "Pause" },
+                        None,
+                        Action::Pause(j.id),
+                        false,
+                    ));
+                }
+                actions = actions.child(self.button(
+                    SharedString::from(format!("cancel-{}", j.id)),
+                    if benchmark { "Stop" } else { "Cancel" },
+                    None,
+                    Action::Cancel(j.id),
+                    false,
+                ));
+                if !benchmark {
+                    let details_key = format!("details-{}", j.id);
+                    let details_sel = details_key.clone();
+                    actions = actions.child(div().flex_1()).child(
+                        self.link(
+                            SharedString::from(details_key),
+                            if j.expanded {
+                                "Hide details"
+                            } else {
+                                "Details"
+                            },
+                            Some(FOLDER),
+                            Action::ToggleFiles(j.id),
+                        )
+                        .debug_selector(move || details_sel.clone()),
+                    );
+                }
+                card = card.child(self.divider()).child(actions);
             }
 
-            if j.expanded && j.is_active() {
+            if j.expanded && j.is_active() && !benchmark {
                 card = card.child(self.divider()).child(self.sub(format!(
                     "Elapsed {}",
                     duration(j.started.elapsed().as_secs_f64())
                 )));
                 if let Some(dir) = &j.destination {
-                    card = card.child(
-                        self.sub(dir.display().to_string())
-                            .truncate()
-                            .help(dir.display().to_string()),
-                    );
+                    card = card.child(self.truncated_path(
+                        SharedString::from(format!("job-dir-{}", j.id)),
+                        dir.display().to_string(),
+                        true,
+                    ));
                 }
-                for path in j.paths.iter().take(8) {
-                    card = card.child(
-                        self.sub(path.display().to_string())
-                            .truncate()
-                            .help(path.display().to_string()),
-                    );
+                for (pi, path) in j.paths.iter().take(8).enumerate() {
+                    card = card.child(self.truncated_path(
+                        SharedString::from(format!("job-path-{}-{pi}", j.id)),
+                        path.display().to_string(),
+                        true,
+                    ));
                 }
                 if j.paths.len() > 8 {
                     card =
@@ -225,34 +267,41 @@ impl Ui<'_> {
             }
         }
 
-        let online_peers = self.s.link.peers();
-        if !self.s.transfers.queue.is_empty() {
-            list = list.child(self.title(format!("Queue ({})", self.s.transfers.queue.len())));
+        let online_peers = self.d.link.peers();
+        if !self.d.transfers.queue.is_empty() {
+            list = list.child(self.title(format!("Queue ({})", self.d.transfers.queue.len())));
         }
-        for (i, queued) in self.s.transfers.queue.iter().enumerate() {
+        for (i, queued) in self.d.transfers.queue.iter().enumerate() {
             let can_start = online_peers.iter().any(|peer| peer.id == queued.peer.id)
-                && !self.s.transfers.jobs.iter().any(|j| {
+                && !self.d.transfers.jobs.iter().any(|j| {
                     j.kind == JobKind::Send && j.peer.id == queued.peer.id && j.is_active()
                 });
-            let mut trailing = row().gap(6.0).center_y();
+            let mut trailing = row().gap(px(6.)).flex_shrink_0();
             if can_start {
-                trailing = trailing.child(
-                    self.button("Start", Some(&UPLOAD), Action::RunQueue, true)
-                        .key(format!("startjob-{i}")),
-                );
+                trailing = trailing.child(self.button(
+                    SharedString::from(format!("startjob-{i}")),
+                    "Start",
+                    Some(UPLOAD),
+                    Action::RunQueued(i),
+                    true,
+                ));
             }
             if i > 0 {
-                trailing = trailing.child(
-                    self.link("Move up", None, Action::Reorder(i))
-                        .key(format!("earlier-{i}")),
-                );
+                trailing = trailing.child(self.link(
+                    SharedString::from(format!("earlier-{i}")),
+                    "Move up",
+                    None,
+                    Action::Reorder(i),
+                ));
             }
-            trailing = trailing.child(
-                self.link("Remove", Some(&CLOSE), Action::RemoveQueued(i))
-                    .key(format!("removejob-{i}")),
-            );
-            list = list.child(self.card().key(format!("queued-{i}")).child(self.media_row(
-                self.symbol(&UPLOAD),
+            trailing = trailing.child(self.link(
+                SharedString::from(format!("removejob-{i}")),
+                "Remove",
+                Some(CLOSE),
+                Action::RemoveQueued(i),
+            ));
+            list = list.child(self.card().child(self.media_row(
+                self.symbol(UPLOAD),
                 format!("Send to {}", queued.peer.name),
                 format!(
                     "{} {} · {}",
@@ -273,16 +322,17 @@ impl Ui<'_> {
                 trailing,
             )));
         }
+
         if has_recent {
             list = list
                 .child(
                     row()
                         .justify_between()
-                        .center_y()
                         .child(self.title("Recent transfers"))
                         .child(self.link(
+                            "view-history",
                             "View history",
-                            Some(crate::art::HISTORY),
+                            Some(HISTORY),
                             Action::Page(Page::History),
                         )),
                 )

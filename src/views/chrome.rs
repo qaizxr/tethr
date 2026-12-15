@@ -1,44 +1,35 @@
 use super::{
     format::bytes,
-    primitives::{Ui, txt},
+    primitives::{View, col, hint_tooltip, row, txt},
 };
 use crate::{
-    app::{Action, Desktop, Page, SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_EXPANDED_WIDTH},
-    art::{DOWNLOAD, GAUGE, HISTORY, HOME, PANEL_LEFT, SETTINGS, glyph},
+    app::{Action, Page},
+    art::{CLOSE, DOWNLOAD, GAUGE, HISTORY, HOME, Icon, SETTINGS, glyph, logo_mark},
     link::Offer,
 };
-use rune::{ChromeInsets, El, Icon, Tx, col, el, row};
+use gpui::{Div, FontWeight, WindowControlArea, div, prelude::*, px};
+use tethr::components::controls::{self, BadgeVariant, CalloutTone};
 
-impl Ui<'_> {
-    /// Custom title bar band built with `rune_kit::WindowTitlebar`: sidebar toggle + app name.
-    /// Rune draws the Windows caption buttons over the trailing inset.
-    pub fn titlebar(&self, expanded: bool, insets: ChromeInsets, width: f32) -> El {
-        let mut bar = rune_kit::shell::WindowTitlebar::from_insets(insets)
-            .key("titlebar")
-            .height(insets.height.max(40.0))
-            .fill(self.k.c.bg_deep)
-            .gap(8.0);
-        if width >= crate::app::SIDEBAR_AUTO_COLLAPSE_WIDTH {
-            // Regular IconButton is 24px wide with a 16px icon (4px inset), so 16px leading
-            // padding places the toggle glyph at x = 20px — matching sidebar icons below
-            // (8px rail padding + 10px row padding + 2px inside the 20px icon box).
-            bar = bar.leading_padding(16.0).leading(
-                rune_kit::IconButton::new(PANEL_LEFT)
-                    .variant(rune_kit::IconButtonVariant::Ghost)
-                    .help(if expanded {
-                        "Collapse sidebar (Ctrl+B)"
-                    } else {
-                        "Expand sidebar (Ctrl+B)"
-                    })
-                    .on_press(|s: &mut Desktop, tx: &mut Tx| s.act(Action::ToggleSidebar, tx))
-                    .build(self.k)
-                    .key("toggle-sidebar"),
-            );
-        } else {
-            bar = bar.leading_padding(18.0);
-        }
-        bar.leading(txt("Tethr", self.k.ty.ui_medium, self.k.c.text_base))
-            .build(self.k)
+impl View<'_, '_> {
+    /// Custom 40px OpenCode titlebar with logo, app name, drag strip, and Windows caption buttons.
+    pub fn titlebar(&self, maximized: bool) -> Div {
+        let p = self.p;
+        let brand = div()
+            .flex()
+            .items_center()
+            .h_full()
+            .pr(px(12.))
+            .window_control_area(WindowControlArea::Drag)
+            .child(txt("Tethr", 13., 530., 20., p.text_base).whitespace_nowrap());
+        let left = row()
+            .h_full()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(12.))
+            .child(logo_mark(20.))
+            .child(brand);
+
+        controls::title_bar(left, div(), 40., maximized, p)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -46,21 +37,21 @@ impl Ui<'_> {
         &self,
         id: &'static str,
         label: &'static str,
-        icon: &'static Icon,
+        icon: Icon,
         page: Page,
-        expanded: bool,
         badge: Option<usize>,
         attention: bool,
         shortcut: &'static str,
-    ) -> El {
-        let selected = if self.s.setup_speed && matches!(self.s.page, Page::Adapter | Page::Devices)
-        {
+    ) -> Div {
+        let d = self.d;
+        let p = self.p;
+        let selected = if d.setup_speed && matches!(d.page, Page::Adapter | Page::Devices) {
             id == "benchmark"
         } else {
-            self.s.page == page
+            d.page == page
                 || (id == "home"
                     && matches!(
-                        self.s.page,
+                        d.page,
                         Page::Home
                             | Page::Adapter
                             | Page::Devices
@@ -69,7 +60,6 @@ impl Ui<'_> {
                             | Page::Receive
                     ))
         };
-        let k = self.k;
         let mut help = format!("{label} (Ctrl+{shortcut})");
         if let Some(count) = badge.filter(|c| *c > 0) {
             help.push_str(&format!(" · {count} active or queued"));
@@ -77,177 +67,170 @@ impl Ui<'_> {
             help.push_str(" · Incoming transfer waiting");
         }
 
-        let icon_el = if selected {
-            glyph(icon, 16.0, k.c.icon_base)
-        } else {
-            glyph(icon, 16.0, k.c.icon_muted).group_color(k.c.icon_base)
-        };
-        let mut icon_box = el()
-            .size(20.0, 20.0)
-            .center()
-            .a11y_hidden()
-            .child(icon_el);
-        if !expanded {
-            if badge.is_some_and(|c| c > 0) {
-                icon_box = icon_box.child(
-                    el().key("transfers-badge")
-                        .size(6.0, 6.0)
-                        .radius(3.0)
-                        .fill(k.c.icon_accent)
-                        .pin(None, Some(0.0), Some(0.0), None),
-                );
-            } else if attention {
-                icon_box = icon_box.child(
-                    el().key("offer-badge")
-                        .size(6.0, 6.0)
-                        .radius(3.0)
-                        .fill(k.c.icon_accent)
-                        .pin(None, Some(0.0), Some(0.0), None),
-                );
-            }
-        }
-
-        let mut item = row()
-            .key(id)
-            .role("button")
-            .label(label)
-            .w_full()
-            .h(32.0)
-            .center_y()
-            .radius(k.radius.md)
-            .motion(k.motion.control)
-            .hover_group()
-            .focusable(true)
-            .focus_selected(selected)
-            .press_on_return()
-            .help(help)
-            .on_press(move |s: &mut Desktop, tx: &mut Tx| s.act(Action::Page(page), tx));
-
-        if expanded {
-            item = item.pl(10.0).pr(8.0).gap(8.0).child(icon_box).child(
-                if selected {
-                    txt(label, k.ty.ui_medium.lh(16.0), k.c.text_base)
-                } else {
-                    txt(label, k.ty.ui_compact, k.c.text_muted).group_color(k.c.text_base)
-                }
-                .key(format!("{id}-label"))
-                .grow(1.0)
-                .shrink()
-                .truncate()
-                .a11y_hidden(),
+        let icon_box = div()
+            .size(px(20.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                glyph(icon, 16., if selected { p.text_base } else { p.text_muted })
+                    .group_hover(id, move |s| s.text_color(p.text_base)),
             );
-            if let Some(count) = badge.filter(|c| *c > 0) {
-                item = item.child(
-                    rune_kit::Badge::new(if count > 9 {
+
+        let item = self
+            .click(id, Action::Page(page))
+            .debug_selector(move || id.into())
+            .group(id)
+            .w_full()
+            .h(px(32.))
+            .rounded(px(6.))
+            .overflow_hidden()
+            .text_color(if selected { p.text_base } else { p.text_muted })
+            .tooltip(hint_tooltip(help));
+
+        let mut item = item
+            .justify_start()
+            .pl(px(10.))
+            .pr(px(8.))
+            .gap(px(8.))
+            .child(icon_box)
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .line_height(px(16.))
+                    // Constant weight in both states: bolder-on-selected
+                    // would shift the label (and everything after it).
+                    .font_weight(FontWeight(440.))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(label),
+            );
+        if let Some(count) = badge.filter(|c| *c > 0) {
+            item = item.child(
+                controls::badge(
+                    if count > 9 {
                         "9+".into()
                     } else {
                         count.to_string()
-                    })
-                    .variant(rune_kit::BadgeVariant::Neutral)
-                    .build(k)
-                    .key("transfers-badge"),
-                );
-            } else if attention {
-                item = item.child(
-                    rune_kit::Badge::new("Incoming")
-                        .variant(rune_kit::BadgeVariant::Accent)
-                        .build(k)
-                        .key("offer-badge"),
-                );
-            } else {
-                item = item.child(
-                    rune_kit::Keybind::new(&["Ctrl", shortcut])
-                        .keep_case()
-                        .build(k)
-                        .a11y_hidden()
-                        .group_opacity(0.0, 1.0),
-                );
-            }
+                    },
+                    BadgeVariant::Neutral,
+                    p,
+                )
+                .debug_selector(|| "transfers-badge".into()),
+            );
+        } else if attention {
+            item = item.child(
+                controls::badge("Incoming", BadgeVariant::Accent, p)
+                    .debug_selector(|| "offer-badge".into()),
+            );
         } else {
-            item = item.justify_center().child(icon_box);
+            item = item.child(
+                div()
+                    .flex_shrink_0()
+                    .opacity(0.)
+                    .group_hover(id, |s| s.opacity(1.))
+                    .child(controls::keybind(&["Ctrl", shortcut], p)),
+            );
         }
 
-        item = k.interactive(item);
-        if selected {
-            item = item.fill(k.c.pressed);
-        }
-        k.focus_ring(item, 2.0, 0.0)
+        item = if selected {
+            item.bg(p.pressed)
+        } else {
+            item.hover(move |s| s.bg(p.hover).text_color(p.text_base))
+                .active(move |s| s.bg(p.pressed).text_color(p.text_base))
+        };
+        div().w_full().child(item)
     }
 
-    pub fn navigation(&self, expanded: bool, has_offer: bool) -> El {
-        let width = if expanded {
-            SIDEBAR_EXPANDED_WIDTH
-        } else {
-            SIDEBAR_COLLAPSED_WIDTH
-        };
-        let home_target = if has_offer {
-            Page::Receive
-        } else if !self.s.link.peers().is_empty() {
-            Page::Ready
-        } else {
-            Page::Home
-        };
-        let badge_count = self.s.transfers.badge_count();
+    pub fn navigation(&self, has_offer: bool) -> Div {
+        let badge_count = self.d.transfers.badge_count();
         let mut pane = col()
-            .key("navigation")
-            .clip_soft(0.0)
-            .w(width)
+            .w_full()
             .h_full()
-            .gap(4.0)
-            .px(8.0)
-            .pt(4.0)
-            .pb(10.0);
+            .overflow_hidden()
+            .gap(px(4.))
+            .px(px(8.))
+            .pt(px(4.))
+            .pb(px(10.))
+            .bg(self.p.bg_deep);
         for (id, label, icon, page, shortcut) in [
-            ("home", "Home", &HOME, home_target, "1"),
-            ("transfers", "Transfers", &DOWNLOAD, Page::Transfers, "T"),
+            ("home", "Home", HOME, Page::Home, "1"),
+            ("transfers", "Transfers", DOWNLOAD, Page::Transfers, "T"),
             ("benchmark", "Speed test", GAUGE, Page::Speed, "3"),
             ("history", "History", HISTORY, Page::History, "H"),
         ] {
             let badge = (page == Page::Transfers).then_some(badge_count);
             let attention = id == "home" && has_offer;
-            pane = pane.child(self.nav_row(
-                id, label, icon, page, expanded, badge, attention, shortcut,
-            ));
+            pane = pane.child(self.nav_row(id, label, icon, page, badge, attention, shortcut));
         }
-        pane = pane.child(el().grow(1.0));
-        pane.child(self.nav_row(
+        pane.child(div().flex_1()).child(self.nav_row(
             "settings",
             "Settings",
             SETTINGS,
             Page::Settings,
-            expanded,
             None,
             false,
             ",",
         ))
     }
 
-    pub fn offer_banner(&self, offer: &Offer) -> El {
+    pub fn offer_banner(&self, offer: &Offer) -> Div {
         let count = offer.manifest.items.len();
-        rune_kit::Callout::info()
-            .banner()
-            .description(format!(
-                "Incoming transfer from {} · {} {} · {}",
-                offer.peer.name,
-                count,
-                if count == 1 { "item" } else { "items" },
-                bytes(offer.manifest.total()),
-            ))
-            .trailing(
-                self.button("Review", Some(&DOWNLOAD), Action::Page(Page::Receive), true)
-                    .key("review-offer"),
-            )
-            .build(self.k)
-            .key("offer-banner")
+        controls::callout(
+            CalloutTone::Info,
+            true,
+            None,
+            None,
+            Some(
+                format!(
+                    "Incoming transfer from {} · {} {} · {}",
+                    offer.peer.name,
+                    count,
+                    if count == 1 { "item" } else { "items" },
+                    bytes(offer.manifest.total()),
+                )
+                .into(),
+            ),
+            None,
+            Some(
+                self.button(
+                    "review-offer",
+                    "Review",
+                    Some(DOWNLOAD),
+                    Action::Page(Page::Receive),
+                    true,
+                )
+                .debug_selector(|| "review-offer".into())
+                .into_any_element(),
+            ),
+            self.p,
+        )
+        .debug_selector(|| "offer-banner".into())
     }
 
-    pub fn message_banner(&self) -> El {
-        rune_kit::Callout::info()
-            .description(self.s.message.clone())
-            .on_close_tx(|s: &mut Desktop, tx| s.act(Action::Dismiss, tx))
-            .build(self.k)
-            .key("message-banner")
-            .mx(24.0)
-            .mt(12.0)
+    pub fn message_banner(&self) -> Div {
+        let tone = if self.d.message_is_error {
+            CalloutTone::Danger
+        } else {
+            CalloutTone::Info
+        };
+        div().px(px(24.)).pt(px(12.)).child(
+            controls::callout(
+                tone,
+                false,
+                None,
+                None,
+                Some(self.d.message.clone().into()),
+                None,
+                Some(
+                    self.icon_button("dismiss-banner", CLOSE, Action::Dismiss, "Dismiss")
+                        .into_any_element(),
+                ),
+                self.p,
+            )
+            .debug_selector(|| "message-banner".into()),
+        )
     }
 }

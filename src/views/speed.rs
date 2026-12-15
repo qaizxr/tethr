@@ -1,86 +1,111 @@
 use super::{
     format::{bytes, duration, speed},
-    primitives::Ui,
+    primitives::{View, col, row, txt},
 };
 use crate::{
-    app::{Action, Desktop},
+    app::Action,
     art::{CHECK, CLOSE, FOLDER, GAUGE, LAN, PC, glyph},
     prefs::{JobKind, SpeedTab},
     transfers::DiskBench,
 };
-use rune::{El, Tx, col, el, row};
+use gpui::{Animation, Div, SharedString, div, prelude::*, px, relative};
+use std::time::Duration;
+use tethr::components::controls;
 
-impl Ui<'_> {
-    fn gauge(&self, frac: f32, value: &str, sub: &str) -> El {
-        let ring = rune_kit::ProgressCircle::new(frac)
-            .size(164.0)
-            .thickness(10.0)
-            .color(self.k.c.icon_accent)
-            .track_color(self.k.c.layer_03)
-            .label("Speed")
-            .value_text(value.to_owned())
-            .build(self.k);
-        el().size(164.0, 164.0).center().child(ring).child(
-            el().absolute(0.0, 0.0).w_full().h_full().center().child(
-                col()
+impl View<'_, '_> {
+    fn gauge(&self, frac: f32, value: &str, sub: &str) -> Div {
+        let ring = controls::progress_circle(frac, 164., 10., self.p.icon_accent, self.p.layer_03);
+        let val_size = if value.len() >= 11 {
+            15.
+        } else if value.len() >= 9 {
+            17.
+        } else {
+            20.
+        };
+        div()
+            .relative()
+            .size(px(164.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(ring)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .px(px(16.))
+                    .flex()
+                    .flex_col()
                     .items_center()
-                    .gap(2.0)
-                    .child(self.metric_large(value.to_owned()))
-                    .child(self.num_sub(sub.to_owned())),
-            ),
-        )
+                    .justify_center()
+                    .gap(px(2.))
+                    .child(
+                        txt(
+                            value.to_owned(),
+                            val_size,
+                            560.,
+                            val_size + 4.,
+                            self.p.text_base,
+                        )
+                        .whitespace_nowrap(),
+                    )
+                    .child(
+                        txt(sub.to_owned(), 11., 440., 16., self.p.text_muted).whitespace_nowrap(),
+                    ),
+            )
     }
 
-    fn tabs(&self) -> El {
+    fn tabs(&self) -> Div {
         self.page_tabs(
             "test-tabs",
-            "Speed test",
             [
                 ("Network", SpeedTab::Network),
                 ("Local drive", SpeedTab::Drive),
             ]
-            .map(|(name, tab)| (name, None, self.s.speed_tab == tab, Action::SpeedTab(tab))),
+            .map(|(name, tab)| (name, None, self.d.speed_tab == tab, Action::SpeedTab(tab))),
         )
     }
 
-    fn units(&self) -> El {
+    fn units(&self) -> Div {
         self.segmented(
-            &["MB/s", "Gbps"],
-            Some(if self.s.prefs.gbits { 1 } else { 0 }),
-            |s: &mut Desktop, i, tx: &mut Tx| s.act(Action::SetUnits(i == 1), tx),
+            "speed-units",
+            vec![
+                ("MB/s".into(), !self.d.prefs.gbits, Action::SetUnits(false)),
+                ("Gbps".into(), self.d.prefs.gbits, Action::SetUnits(true)),
+            ],
+            true,
         )
     }
 
-    pub fn speed_test(&self, active_peer: Option<&tethr::network::Peer>) -> El {
+    pub fn speed_test(&self, active_peer: Option<&tethr::network::Peer>) -> Div {
         let running = self
-            .s
+            .d
             .transfers
             .jobs
             .iter()
             .rev()
             .find(|j| j.kind == JobKind::SpeedTest && j.is_active());
-        let finished = self.s.transfers.jobs.iter().rev().find(|j| {
+        let finished = self.d.transfers.jobs.iter().rev().find(|j| {
             j.kind == JobKind::SpeedTest
                 && !j.is_active()
                 && active_peer.is_some_and(|p| p.id == j.peer.id)
         });
 
         let header = row()
-            .wrap()
+            .flex_wrap()
             .justify_between()
-            .center_y()
-            .gap(12.0)
+            .gap(px(12.))
             .child(self.page_title("Speed test"))
             .child(self.tabs());
 
-        let page = col().gap(16.0).child(header);
-        if self.s.speed_tab == SpeedTab::Drive {
+        let page = col().w_full().gap(px(16.)).child(header);
+        if self.d.speed_tab == SpeedTab::Drive {
             return self.drive_speed_panel(page);
         }
 
-        let mut net = self.card().key("network-test").gap(16.0);
         if active_peer.is_none() && running.is_none() {
-            let serving = self.s.link.is_running();
+            let serving = self.d.link.is_running();
             return page.child(
                 self.prompt_card(
                     GAUGE,
@@ -90,23 +115,26 @@ impl Ui<'_> {
                         "Test your network speed"
                     },
                 )
-                .key("connect-for-test")
-                .child(self.sub(
-                    "Measure the connection between two laptops without writing files to disk.",
-                ))
                 .child(
-                    row().wrap().justify_center().gap(10.0).child(
+                    self.sub(
+                        "Measure the connection between two laptops without writing files to disk.",
+                    )
+                    .text_center(),
+                )
+                .child(
+                    row().justify_center().gap(px(10.)).child(
                         self.button(
+                            "speed-connect",
                             if serving {
                                 "Find a laptop"
                             } else {
                                 "Choose network"
                             },
-                            Some(if serving { &PC } else { &LAN }),
+                            Some(if serving { PC } else { LAN }),
                             Action::SetupSpeed,
                             true,
                         )
-                        .key("speed-connect"),
+                        .debug_selector(|| "speed-connect".into()),
                     ),
                 ),
             );
@@ -121,9 +149,8 @@ impl Ui<'_> {
             .map(|j| j.speed)
             .or_else(|| finished.filter(|j| j.is_complete()).map(|j| j.speed))
             .unwrap_or(0.0);
-        // Scale the gauge against adapter link speed (or 1 Gbps floor) so the arc fills naturally.
         let max_bps = self
-            .s
+            .d
             .link
             .active_adapter()
             .filter(|a| a.speed != u64::MAX)
@@ -135,12 +162,14 @@ impl Ui<'_> {
             0.0
         };
         let primary_val = if rate > 0.0 {
-            speed(rate, self.s.prefs.gbits)
+            speed(rate, self.d.prefs.gbits)
         } else {
             "—".to_owned()
         };
-        let sub_val = if rate > 0.0 {
-            speed(rate, !self.s.prefs.gbits)
+        let sub_val = if running.is_some_and(|j| j.paused()) {
+            "Paused".to_owned()
+        } else if rate > 0.0 {
+            speed(rate, !self.d.prefs.gbits)
         } else {
             if running.is_some() {
                 "Starting…"
@@ -153,83 +182,94 @@ impl Ui<'_> {
         };
 
         let mut target_col = col()
-            .gap(2.0)
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .child(self.label(target.clone()).truncate().help(target));
-        if let Some(a) = self.s.link.active_adapter() {
+            .gap(px(2.))
+            .flex_1()
+            .min_w_0()
+            .child(self.label(target).truncate());
+        if let Some(a) = self.d.link.active_adapter() {
             target_col = target_col.child(
                 self.sub(format!("{} · {}", a.name, a.speed_label()))
                     .truncate(),
             );
         }
-        net = net.child(
+
+        let mut net = self.card().gap(px(16.)).child(
             row()
                 .justify_between()
-                .center_y()
-                .gap(8.0)
+                .gap(px(8.))
                 .child(target_col)
                 .child(self.units()),
         );
 
-        let peers = self.s.link.peers();
-        let selected_idx = self.s.link.running().map_or(0, |s| s.selected_peer);
+        let peers = self.d.link.peers();
+        let selected_idx = self.d.link.running().map_or(0, |s| s.selected_peer);
         if peers.len() > 1 && running.is_none() {
-            let labels: Vec<String> = peers.iter().map(|p| p.name.clone()).collect();
-            let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
-            net = net.child(
-                rune_kit::SegmentedControl::new(&label_refs, Some(selected_idx))
-                    .width(None)
-                    .on_pick(|s: &mut Desktop, i, tx: &mut Tx| s.act(Action::Choose(i), tx))
-                    .build(self.k)
-                    .key("test-peers"),
-            );
+            let options = peers
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (p.name.clone(), i == selected_idx, Action::Choose(i)))
+                .collect();
+            net = net.child(self.segmented("test-peers", options, false));
         }
 
         let mut measurement = row()
-            .key("network-gauge")
-            .wrap()
-            .center()
-            .gap(20.0)
+            .flex_wrap()
+            .justify_center()
+            .gap(px(20.))
             .child(self.gauge(frac, &primary_val, &sub_val));
         if let Some(job) = running.or(finished).filter(|job| job.samples.len() > 1) {
             measurement = measurement.child(
                 col()
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(200.0)
-                    .gap(10.0)
+                    .flex_1()
+                    .min_w(px(200.))
+                    .gap(px(10.))
                     .child(self.section("Throughput"))
-                    .child(self.graph(job.id, &job.samples).key("speed-graph")),
+                    .child(self.graph(&job.samples)),
             );
         }
         net = net.child(self.divider()).child(measurement);
 
         if let Some(j) = running {
+            let key = format!("cancel-speed{}", j.id);
+            let sel = key.clone();
+            let mut controls_row = row().gap(px(8.)).flex_shrink_0();
+            if j.paused() {
+                controls_row = controls_row.child(self.button(
+                    SharedString::from(format!("resume-speed{}", j.id)),
+                    "Resume",
+                    None,
+                    Action::Pause(j.id),
+                    true,
+                ));
+            }
+            controls_row = controls_row.child(
+                self.button(
+                    SharedString::from(key),
+                    "Stop",
+                    Some(CLOSE),
+                    Action::Cancel(j.id),
+                    false,
+                )
+                .debug_selector(move || sel.clone()),
+            );
             net = net.child(
                 row()
                     .justify_between()
-                    .center_y()
-                    .gap(8.0)
+                    .gap(px(8.))
                     .child(self.num_sub(format!(
                         "{} sent · {}",
                         bytes(j.done),
                         duration(j.started.elapsed().as_secs_f64())
                     )))
-                    .child(
-                        self.button("Stop", Some(&CLOSE), Action::Cancel(j.id), false)
-                            .key(format!("cancel-speed{}", j.id)),
-                    ),
+                    .child(controls_row),
             );
         } else if let Some(j) = finished {
             if j.is_complete() {
                 net = net.child(
                     row()
                         .justify_center()
-                        .gap(8.0)
-                        .center_y()
-                        .child(glyph(&CHECK, 15.0, self.k.c.success.fg))
+                        .gap(px(8.))
+                        .child(glyph(CHECK, 15., self.p.success.fg))
                         .child(self.sub(format!(
                             "Average over {} · {} transferred",
                             duration(j.elapsed),
@@ -245,69 +285,92 @@ impl Ui<'_> {
 
         if running.is_none() {
             net = net.child(
-                row().key("test-actions").justify_center().child(
+                row().justify_center().child(
                     self.button(
+                        "speed-run",
                         if finished.is_some() {
                             "Run again"
                         } else {
                             "Start test"
                         },
-                        Some(&GAUGE),
+                        Some(GAUGE),
                         Action::Benchmark,
                         true,
                     )
-                    .key("speed-run"),
+                    .debug_selector(|| "speed-run".into()),
                 ),
             );
         }
         page.child(net)
     }
 
-    fn drive_speed_panel(&self, page: El) -> El {
-        let mut result = col().items_center().gap(12.0).py(20.0);
-        result = match &self.s.disk {
-            DiskBench::Running { .. } => result.child(self.busy("Testing local drive…")).child(
-                rune_kit::Progress::new(None)
-                    .label("Testing drive")
-                    .build(self.k)
-                    .w(260.0),
-            ),
+    fn drive_speed_panel(&self, page: Div) -> Div {
+        let mut result = col().items_center().gap(px(12.)).py(px(20.));
+        result = match &self.d.disk {
+            DiskBench::Running { .. } => result
+                .child(self.busy("drive-spinner", "Testing local drive…"))
+                .child(
+                    div()
+                        .w(px(260.))
+                        .h(px(6.))
+                        .rounded_full()
+                        .overflow_hidden()
+                        .bg(self.p.layer_03)
+                        .child(
+                            self.maybe_animate(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .w(relative(0.35))
+                                    .ml(relative(0.32))
+                                    .bg(self.p.icon_accent)
+                                    .opacity(0.85),
+                                "drive-indeterminate",
+                                Animation::new(Duration::from_millis(1200))
+                                    .repeat()
+                                    .with_easing(gpui::ease_in_out),
+                                |el, t| {
+                                    let pos = -0.35 + 1.35 * t;
+                                    el.ml(relative(pos))
+                                },
+                            ),
+                        ),
+                ),
             DiskBench::Finished(Ok(v)) => result
-                .child(glyph(&CHECK, 32.0, self.k.c.success.fg))
+                .child(glyph(CHECK, 32., self.p.success.fg))
                 .child(self.label("Drive test complete"))
                 .child(self.metric(v.clone())),
-            DiskBench::Finished(Err(error)) => self
-                .warning(format!("Drive test failed. {error}"))
-                .key("drive-error"),
+            DiskBench::Finished(Err(error)) => self.warning(format!("Drive test failed. {error}")),
             DiskBench::Idle => result
-                .child(glyph(&FOLDER, 32.0, self.k.c.icon_muted))
+                .child(glyph(FOLDER, 32., self.p.icon_muted))
                 .child(self.label("Test your save location"))
                 .child(
-                    self.sub("Writes a temporary 128 MiB file, then measures cached read speed."),
+                    self.sub("Writes a temporary 128 MiB file, then measures cached read speed.")
+                        .text_center(),
                 ),
         };
 
         let mut store = self
             .card()
-            .key("drive-test")
-            .gap(16.0)
-            .child(self.destination().key("drive-destination"))
+            .gap(px(16.))
+            .child(self.destination())
             .child(self.divider())
-            .child(col().key("drive-gauge").child(result));
-        if !self.s.disk.is_running() {
+            .child(result);
+        if !self.d.disk.is_running() {
             store = store.child(
-                row().key("drive-actions").justify_center().child(
+                row().justify_center().child(
                     self.button(
-                        if self.s.disk.result().is_some() {
+                        "drive-run",
+                        if self.d.disk.result().is_some() {
                             "Run again"
                         } else {
                             "Test drive"
                         },
-                        Some(&GAUGE),
+                        Some(GAUGE),
                         Action::Disk,
                         true,
                     )
-                    .key("drive-run"),
+                    .debug_selector(|| "drive-run".into()),
                 ),
             );
         }

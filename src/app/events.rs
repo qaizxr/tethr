@@ -4,11 +4,11 @@ use crate::{
     prefs::JobKind,
     transfers::{Job, Notification, QueuedSend},
 };
+use std::{collections::HashMap, time::Duration};
 use tethr::{
-    network::{Event, FinishOutcome, OfferDecision},
+    network::{ComparedDecision, Event, FinishOutcome, OfferDecision},
     transfer::Conflict,
 };
-use std::{collections::HashMap, time::Duration};
 
 impl Desktop {
     pub fn event(&mut self, e: Event) {
@@ -19,16 +19,19 @@ impl Desktop {
                 }
             }
             Event::Warning(s) => {
-                self.message = s;
+                let declined = s.to_ascii_lowercase().contains("declined");
+                self.set_error(s);
                 if let Some(active) = self.link.running_mut() {
                     active.pair_attempt = None;
-                    active.last_auto_attempted = None;
+                    if declined && let Some(addr) = active.last_auto_attempted {
+                        active.declined_peers.insert(addr);
+                    }
                 }
             }
             Event::Failure(s) => {
                 self.tear_down_server(None, Some(Duration::from_secs(10)), true);
                 self.escape_connected_page();
-                self.message = s;
+                self.set_error(s);
             }
             Event::Found(name, addr) => {
                 if let Some(active) = self.link.running_mut() {
@@ -37,15 +40,21 @@ impl Desktop {
             }
             Event::Pair(peer, code, reply) => {
                 if let Some(active) = self.link.running_mut() {
-                    active.pairing.push_back(PairingRequest { peer, code, reply });
+                    if active.forgotten_peers.contains(&peer.id) {
+                        let _ = reply.send(false);
+                        return;
+                    }
+                    active
+                        .pairing
+                        .push_back(PairingRequest { peer, code, reply });
                     active.pair_attempt = None;
                 }
             }
             Event::Connected(peer) => {
-                self.message.clear();
+                self.clear_message();
+                self.direct.close();
                 if peer.session_only {
-                    self.message =
-                        "Temporary pairing. Confirm the code again when reconnecting.".into();
+                    self.set_info("Temporary pairing. Confirm the code again when reconnecting.");
                 } else {
                     self.prefs
                         .trusted
@@ -53,6 +62,7 @@ impl Desktop {
                 }
                 let first_peer = if let Some(active) = self.link.running_mut() {
                     active.pair_attempt = None;
+                    active.declined_peers.remove(&peer.addr);
                     active.peers.push(peer);
                     self.transfers.run_queue(&active.server, &active.peers);
                     active.peers.len() == 1
@@ -60,14 +70,13 @@ impl Desktop {
                     false
                 };
                 self.save();
-                if first_peer
-                    && matches!(self.page, Page::Home | Page::Adapter | Page::Devices)
-                {
+                if first_peer && matches!(self.page, Page::Home | Page::Adapter | Page::Devices) {
                     if let Some(active) = self.link.running_mut() {
                         active.selected_peer = 0;
                     }
-                    self.page = if self.setup_speed && self.page == Page::Devices {
-                        self.setup_speed = false;
+                    let from_speed = self.setup_speed && self.page == Page::Devices;
+                    self.setup_speed = false;
+                    self.page = if from_speed {
                         Page::Speed
                     } else if self.staged.is_empty() {
                         Page::Ready
@@ -79,35 +88,102 @@ impl Desktop {
             Event::Lost(peer) => {
                 let became_empty = if let Some(active) = self.link.running_mut() {
                     active.last_auto_attempted = None;
+                    active.declined_peers.remove(&peer.addr);
                     active.peers.retain(|p| p.id != peer.id);
-                    active.selected_peer = 0;
+                    active.decline_offers_for(&peer.id);
+                    active.pairing.retain(|p| p.peer.id != peer.id);
+                    if active.selected_peer >= active.peers.len() {
+                        active.selected_peer = 0;
+                    }
                     active.peers.is_empty()
                 } else {
                     false
                 };
-                self.message = format!("{} disconnected. Waiting for reconnection.", peer.name);
-                if became_empty
-                    && matches!(self.page, Page::Ready | Page::Send | Page::Receive)
-                {
+                self.set_info(format!(
+                    "{} disconnected. Waiting for reconnection.",
+                    peer.name
+                ));
+                if became_empty && matches!(self.page, Page::Ready | Page::Send | Page::Receive) {
                     self.page = Page::Devices;
                 }
+                self.maybe_flush_pending_restart();
             }
             Event::Compared(peer, manifest, decision, comparison) => {
-                self.message.clear();
+                let current_dir = self.prefs.dir.clone();
+                let mut stale_dir = false;
+                let mut matched_in_place = false;
                 if let Some(active) = self.link.running_mut() {
-                    active.offers.push_front(Offer {
-                        peer,
-                        manifest,
-                        channel: OfferChannel::Compared(decision),
-                        policy: self.prefs.conflict,
-                        overrides: HashMap::new(),
-                        review_page: 0,
-                        compared: Some(comparison),
-                    });
+                    if active.forgotten_peers.contains(&peer.id) {
+                        let _ = decision.send(ComparedDecision::Decline);
+                        return;
+                    }
+                    let key = (peer.id.clone(), manifest.items.len(), manifest.total());
+                    if let Some(pos) = active.declined_compares.iter().position(|k| *k == key) {
+                        active.declined_compares.remove(pos);
+                        let _ = decision.send(ComparedDecision::Decline);
+                        return;
+                    }
+                    if let Some(offer) = active.offers.iter_mut().find(|o| {
+                        matches!(o.channel, OfferChannel::Comparing { .. })
+                            && o.peer.id == peer.id
+                            && o.manifest.items.len() == manifest.items.len()
+                            && o.manifest.total() == manifest.total()
+                    }) {
+                        matched_in_place = true;
+                        let cmp_dir = match &offer.channel {
+                            OfferChannel::Comparing { dir, .. } => dir.clone(),
+                            _ => unreachable!(),
+                        };
+                        offer.channel = OfferChannel::Compared(decision);
+                        offer.review_page = 0;
+                        offer.overrides.clear();
+                        if cmp_dir == current_dir {
+                            offer.compared = Some(comparison);
+                            offer.compared_dir = Some(cmp_dir);
+                        } else {
+                            // Save location changed while comparison was in flight:
+                            // discard stale comparison results so they cannot apply to the new folder.
+                            offer.compared = None;
+                            offer.compared_dir = None;
+                            stale_dir = true;
+                        }
+                    } else {
+                        // Fallback (e.g. direct synthetic event): append to back so we never
+                        // hijack another active offer at the front.
+                        active.offers.push_back(Offer {
+                            peer,
+                            manifest,
+                            channel: OfferChannel::Compared(decision),
+                            policy: self.prefs.conflict,
+                            overrides: HashMap::new(),
+                            review_page: 0,
+                            compared: Some(comparison),
+                            compared_dir: Some(current_dir),
+                        });
+                    }
+                } else {
+                    let _ = decision.send(ComparedDecision::Decline);
+                    return;
+                }
+                if stale_dir {
+                    self.set_info(
+                        "Save location changed during comparison. Review the new destination before accepting.",
+                    );
+                } else if matched_in_place
+                    && self.message == "Comparing local and incoming checksums…"
+                {
+                    self.clear_message();
                 }
             }
             Event::Offer(peer, manifest, decision) => {
-                self.shell.notify("A laptop is offering a transfer.");
+                if self
+                    .link
+                    .running()
+                    .is_some_and(|a| a.forgotten_peers.contains(&peer.id))
+                {
+                    let _ = decision.send(OfferDecision::Decline);
+                    return;
+                }
                 if !peer.session_only
                     && self.prefs.auto
                     && self.prefs.trusted.contains_key(&peer.id)
@@ -118,6 +194,7 @@ impl Desktop {
                         overrides: HashMap::new(),
                     });
                 } else if let Some(active) = self.link.running_mut() {
+                    self.shell.notify("A laptop is offering a transfer.");
                     active.offers.push_back(Offer {
                         peer,
                         manifest,
@@ -126,6 +203,7 @@ impl Desktop {
                         overrides: HashMap::new(),
                         review_page: 0,
                         compared: None,
+                        compared_dir: None,
                     });
                     self.page = Page::Receive;
                 }
@@ -176,7 +254,7 @@ impl Desktop {
                         .transfers
                         .jobs
                         .iter()
-                        .find(|j| j.id == id && j.kind == JobKind::Send)
+                        .find(|j| j.id == id && j.kind == JobKind::Send && j.is_active())
                 {
                     self.transfers.queue.push_front(QueuedSend {
                         peer: j.peer.clone(),
@@ -195,16 +273,10 @@ impl Desktop {
                     }
                     self.append_records(vec![record]);
                 }
-                if !retry
-                    && let Some(active) = self.link.running()
-                {
+                if !retry && let Some(active) = self.link.running() {
                     self.transfers.run_queue(&active.server, &active.peers);
                 }
-                if self.link.running().is_some_and(|s| s.pending_restart)
-                    && !self.transfers.has_active_or_queued()
-                {
-                    self.restart_server_in_place();
-                }
+                self.maybe_flush_pending_restart();
             }
         }
     }

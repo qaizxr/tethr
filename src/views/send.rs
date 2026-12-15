@@ -1,27 +1,33 @@
 use super::{
     format::bytes,
-    primitives::{Ui, txt},
+    primitives::{View, col, row, txt},
 };
 use crate::{
     app::Action,
-    art::{CLOSE, FOLDER, PC, PLUS, UPLOAD, glyph},
+    art::{CLOSE, FILE, FOLDER, PC, PLUS, UPLOAD, glyph},
     review::ScanState,
 };
-use rune::{El, col, row};
+use gpui::{Div, SharedString, prelude::*, px};
+use tethr::components::controls::{self, CalloutTone};
 
-impl Ui<'_> {
-    pub fn send_review(&self, peer: &str) -> El {
-        let empty = self.s.staged.is_empty();
+impl View<'_, '_> {
+    pub fn send_review(&self, peer: &str) -> Div {
+        let empty = self.d.staged.is_empty();
         let buttons = row()
-            .center_y()
-            .gap(8.0)
+            .gap(px(8.))
             .child(
-                self.button("Add files", Some(&PLUS), Action::AddFiles, empty)
-                    .key("files"),
+                self.button("files", "Add files", Some(PLUS), Action::AddFiles, empty)
+                    .debug_selector(|| "files".into()),
             )
             .child(
-                self.button("Add folder", Some(&FOLDER), Action::AddFolder, false)
-                    .key("folder"),
+                self.button(
+                    "folder",
+                    "Add folder",
+                    Some(FOLDER),
+                    Action::AddFolder,
+                    false,
+                )
+                .debug_selector(|| "folder".into()),
             );
         let title = self.page_title("Send files");
         if empty {
@@ -30,119 +36,156 @@ impl Ui<'_> {
             } else {
                 format!("Review your selection before sending to {peer}.")
             };
-            return col().gap(16.0).child(title).child(
-                self.prompt_card(&UPLOAD, "Drop files and folders here")
-                    .child(self.sub(hint.clone()).truncate().max_w(510.0).help(hint))
+            return col().w_full().gap(px(16.)).child(title).child(
+                self.prompt_card(UPLOAD, "Drop files and folders here")
+                    .child(self.sub(hint).max_w(px(510.)).text_center())
                     .child(buttons),
             );
         }
-        let mut page = col().gap(16.0).child(
-            row()
-                .center_y()
-                .justify_between()
-                .child(title)
-                .child(buttons),
-        );
-        let summary =
-            match &self.s.staged.state {
-                ScanState::Empty | ScanState::Scanning(_) => {
-                    self.card().child(self.busy("Checking file sizes…"))
+        let mut page = col()
+            .w_full()
+            .gap(px(16.))
+            .child(row().justify_between().child(title).child(buttons));
+        let summary = match &self.d.staged.state {
+            ScanState::Empty | ScanState::Scanning(_) => self
+                .card()
+                .child(self.busy("scan-spinner", "Checking file sizes…")),
+            ScanState::Failed(error) => controls::callout(
+                CalloutTone::Warning,
+                false,
+                None,
+                Some("Could not review selection".into()),
+                Some(error.clone().into()),
+                None,
+                Some(
+                    self.button("rescan", "Try again", None, Action::RescanSelection, false)
+                        .into_any_element(),
+                ),
+                self.p,
+            ),
+            ScanState::Ready(m) => {
+                let destination = if peer.is_empty() {
+                    "Connect a laptop to send these items".to_owned()
+                } else {
+                    format!("Send to {peer}")
+                };
+                let mut text_col = col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(self.label(destination).truncate())
+                    .child(self.sub(format!(
+                        "{} {} · {}",
+                        m.count,
+                        if m.count == 1 { "item" } else { "items" },
+                        bytes(m.total)
+                    )));
+                if m.skipped > 0 {
+                    text_col = text_col.child(txt(
+                        format!("{} skipped", m.skipped),
+                        12.,
+                        400.,
+                        18.,
+                        self.p.warning.fg,
+                    ));
                 }
-                ScanState::Failed(error) => rune_kit::Callout::warning()
-                    .title("Could not review selection")
-                    .child(
-                        txt(error.clone(), self.k.ty.ui, self.k.c.text_base)
-                            .w_full()
-                            .wrap_anywhere(),
+                let cta = if peer.is_empty() {
+                    self.button(
+                        "send-connect",
+                        "Connect",
+                        Some(PC),
+                        Action::Page(self.d.home()),
+                        true,
                     )
-                    .action(self.button("Try again", None, Action::RescanSelection, false))
-                    .build(self.k),
-                ScanState::Ready(m) => {
-                    let destination = if peer.is_empty() {
-                        "Connect a laptop to send these items".to_owned()
-                    } else {
-                        format!("Send to {peer}")
-                    };
-                    let mut text_col = col()
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(self.label(destination).truncate())
-                        .child(self.sub(format!(
-                            "{} {} · {}",
-                            m.count,
-                            if m.count == 1 { "item" } else { "items" },
-                            bytes(m.total)
-                        )));
-                    if m.skipped > 0 {
-                        text_col = text_col.child(txt(
-                            format!("{} skipped", m.skipped),
-                            self.k.ty.text_small,
-                            self.k.c.warning.fg,
-                        ));
-                    }
-                    self.card()
-                        .child(row().gap(8.0).center_y().child(text_col).child(
-                            if peer.is_empty() {
-                                self.button("Connect", Some(&PC), Action::Page(self.s.home()), true)
-                            } else {
-                                self.button("Start transfer", Some(&UPLOAD), Action::Send, true)
-                            },
-                        ))
-                }
-            };
+                } else {
+                    self.button(
+                        "start-send",
+                        "Start transfer",
+                        Some(UPLOAD),
+                        Action::Send,
+                        true,
+                    )
+                };
+                self.card()
+                    .child(row().gap(px(8.)).child(text_col).child(cta))
+            }
+        };
         page = page.child(summary);
-        let ready = match &self.s.staged.state {
+        let ready = match &self.d.staged.state {
             ScanState::Ready(m) => Some(m),
             _ => None,
         };
+        const MAX_VISIBLE_ROWS: usize = 100;
+        let total_paths = self.d.staged.paths.len();
         let mut rows = self.panel();
-        for (i, path) in self.s.staged.paths.iter().enumerate() {
+        for (i, path) in self
+            .d
+            .staged
+            .paths
+            .iter()
+            .take(MAX_VISIBLE_ROWS)
+            .enumerate()
+        {
             let name = path
                 .file_name()
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy()
                 .into_owned();
-            let entry = ready.and_then(|m| m.entries.get(&name));
+            let entry = ready.and_then(|m| m.entry_for(&name));
             let icon = if entry.is_some_and(|e| e.folder) {
-                &FOLDER
+                FOLDER
             } else {
-                &crate::art::FILE
+                FILE
             };
-            let mut middle = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(
-                self.label(name.clone())
-                    .truncate()
-                    .key(format!("selection-{name}")),
-            );
-            if let Some(parent) = path.parent() {
-                middle = middle.child(
-                    txt(
-                        parent.display().to_string(),
-                        self.k.ty.text_xsmall,
-                        self.k.c.text_muted,
-                    )
-                    .truncate(),
+            let mut middle = col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(self.label(name).truncate());
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                middle = middle.child(self.truncated_path(
+                    ("send-parent", i),
+                    parent.display().to_string(),
+                    true,
+                ));
+            }
+            let rm_key = format!("remove-{i}");
+            let rm_sel = rm_key.clone();
+            let mut line = row()
+                .px(px(16.))
+                .py(px(10.))
+                .gap(px(12.))
+                .child(glyph(icon, 18., self.p.icon_muted))
+                .child(middle);
+            if let Some(e) = entry {
+                line = line.child(
+                    self.num_sub(bytes(e.bytes))
+                        .flex_shrink_0()
+                        .whitespace_nowrap(),
                 );
             }
-            let mut line = row()
-                .px(16.0)
-                .py(10.0)
-                .gap(12.0)
-                .center_y()
-                .child(glyph(icon, 18.0, self.k.c.icon_muted))
-                .child(middle.help(path.display().to_string()));
-            if let Some(e) = entry {
-                line = line.child(self.num_sub(bytes(e.bytes)));
-            }
             line = line.child(
-                self.icon_button(&CLOSE, Action::Remove(i), "Remove from selection")
-                    .key(format!("remove-{i}")),
+                self.icon_button(
+                    SharedString::from(rm_key),
+                    CLOSE,
+                    Action::Remove(i),
+                    "Remove from selection",
+                )
+                .debug_selector(move || rm_sel.clone()),
             );
             if i > 0 {
                 rows = rows.child(self.divider());
             }
-            rows = rows.child(line.key(format!("selection-path-{i}")));
+            rows = rows.child(line);
+        }
+        if total_paths > MAX_VISIBLE_ROWS {
+            let extra = total_paths - MAX_VISIBLE_ROWS;
+            rows = rows
+                .child(self.divider())
+                .child(row().px(px(16.)).py(px(10.)).child(self.sub(format!(
+                    "+ {extra} more {} selected",
+                    if extra == 1 { "item" } else { "items" }
+                ))));
         }
         page.child(rows)
     }

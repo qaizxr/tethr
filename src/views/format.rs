@@ -5,7 +5,7 @@ pub fn bytes(n: u64) -> String {
     let mut f = n as f64;
     let mut i = 0;
     let units = ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
-    while f >= 1000. && i < 6 {
+    while i < 6 && (f >= 1000. || (i > 0 && (f * 10.).round() >= 10_000.)) {
         f /= 1000.;
         i += 1;
     }
@@ -17,7 +17,13 @@ pub fn bytes(n: u64) -> String {
 }
 
 pub fn duration(secs: f64) -> String {
-    let n = secs as u64;
+    if !secs.is_finite() || secs <= 0. {
+        return "0s".into();
+    }
+    if secs < 1. {
+        return "<1s".into();
+    }
+    let n = secs.min(u64::MAX as f64) as u64;
     if n >= 3600 {
         format!("{}h {}m", n / 3600, n % 3600 / 60)
     } else if n >= 60 {
@@ -28,6 +34,11 @@ pub fn duration(secs: f64) -> String {
 }
 
 pub fn speed(rate: f64, bits: bool) -> String {
+    let rate = if rate.is_finite() && rate > 0. {
+        rate
+    } else {
+        0.
+    };
     if bits {
         format!("{:.3} Gbps", rate * 8. / 1e9)
     } else {
@@ -36,11 +47,17 @@ pub fn speed(rate: f64, bits: bool) -> String {
 }
 
 pub fn ago(secs: u64) -> String {
+    if secs == 0 {
+        return String::new();
+    }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or_default();
-    let diff = now.saturating_sub(secs);
+    if secs >= now {
+        return "Just now".into();
+    }
+    let diff = now - secs;
     if diff < 120 {
         "Just now".into()
     } else if diff < 3600 {

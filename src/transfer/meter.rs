@@ -13,6 +13,7 @@ use tokio::sync::Notify;
 pub struct Control {
     pause: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
+    disconnected: Arc<AtomicBool>,
     notify: Arc<Notify>,
     clock: Arc<Mutex<ClockState>>,
 }
@@ -41,11 +42,15 @@ impl ClockState {
 
 impl Control {
     pub fn is_paused(&self) -> bool {
-        self.pause.load(Ordering::Relaxed)
+        self.pause.load(Ordering::Acquire)
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed)
+        self.cancel.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn is_disconnected(&self) -> bool {
+        self.disconnected.load(Ordering::Acquire)
     }
 
     pub(crate) fn cancel_flag(&self) -> Arc<AtomicBool> {
@@ -53,8 +58,8 @@ impl Control {
     }
 
     pub fn set_paused(&self, paused: bool) {
-        let mut clock = self.clock.lock().unwrap();
-        let was_paused = self.pause.swap(paused, Ordering::Relaxed);
+        let mut clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
+        let was_paused = self.pause.swap(paused, Ordering::AcqRel);
         if was_paused == paused {
             return;
         }
@@ -78,13 +83,20 @@ impl Control {
     }
 
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel.store(true, Ordering::Release);
         self.notify.notify_waiters();
+    }
+
+    pub(crate) fn disconnect(&self) {
+        self.disconnected.store(true, Ordering::Release);
+        self.cancel();
     }
 
     pub(crate) async fn cancelled(&self) {
         loop {
             let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.is_cancelled() {
                 return;
             }
@@ -93,7 +105,7 @@ impl Control {
     }
 
     pub(crate) fn start_clock(&self) {
-        let mut clock = self.clock.lock().unwrap();
+        let mut clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
         *clock = if self.is_paused() {
             ClockState::Paused(Duration::ZERO)
         } else {
@@ -105,9 +117,9 @@ impl Control {
     }
 
     pub(crate) fn finish_clock(&self) {
-        let mut clock = self.clock.lock().unwrap();
+        let mut clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
         *clock = match *clock {
-            ClockState::NotStarted => ClockState::Finished(Duration::ZERO),
+            ClockState::NotStarted => ClockState::NotStarted,
             ClockState::Running { since, accumulated } => {
                 ClockState::Finished(accumulated + since.elapsed())
             }
@@ -116,12 +128,17 @@ impl Control {
     }
 
     pub fn active_time(&self) -> Option<Duration> {
-        self.clock.lock().unwrap().elapsed()
+        self.clock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .elapsed()
     }
 
     pub async fn check(&self) -> Result<()> {
         loop {
             let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             ensure!(!self.is_cancelled(), "Cancelled");
             if !self.is_paused() {
                 return Ok(());
@@ -284,5 +301,13 @@ mod tests {
         meter.tick(100, "test", 0);
         control.finish_clock();
         assert_eq!((meter.done, meter.total), (100, 100));
+    }
+
+    #[test]
+    fn finish_clock_on_unstarted_keeps_none() {
+        let control = Control::default();
+        assert!(control.active_time().is_none());
+        control.finish_clock();
+        assert!(control.active_time().is_none());
     }
 }

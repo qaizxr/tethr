@@ -1,77 +1,94 @@
 use super::{
     format::{ago, bytes, duration, speed},
-    primitives::{Ui, transfer_icon, txt},
+    primitives::{View, col, row, transfer_icon},
 };
 use crate::{
     app::Action,
-    art::{FOLDER, HISTORY, UPLOAD},
+    art::{FOLDER, HISTORY, MAGNIFYING_GLASS, UPLOAD},
     prefs::{HistoryFilter, JobKind, MenuId},
 };
-use rune::{El, col, row};
+use gpui::{Div, SharedString, div, prelude::*, px};
 
-impl Ui<'_> {
-    pub fn history(&self) -> El {
-        let mut list = col().gap(16.0);
+impl View<'_, '_> {
+    pub fn history(&self) -> Div {
+        let mut list = col().w_full().gap(px(16.));
         let mut header = row()
-            .wrap()
+            .flex_wrap()
             .justify_between()
-            .center_y()
-            .gap(12.0)
+            .gap(px(12.))
             .child(self.page_title("History"));
-        if !self.s.prefs.history.is_empty() {
+        if !self.d.prefs.history.is_empty() {
             header = header.child(
-                row().gap(8.0).center_y().child(self.history_field()).child(
-                    self.button(
-                        "Clear history…",
-                        None,
-                        Action::Menu(MenuId::ClearHistory),
-                        false,
+                row()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .w(px(220.))
+                            .debug_selector(|| "history-search".into())
+                            .child(self.d.history_search.clone()),
                     )
-                    .key("clear-history"),
-                ),
+                    .child(
+                        self.button(
+                            "clear-history",
+                            "Clear history…",
+                            None,
+                            Action::Menu(MenuId::ClearHistory),
+                            false,
+                        )
+                        .debug_selector(|| "clear-history".into()),
+                    ),
             );
         }
-        list = list.child(header.key("history-header"));
-        if self.s.prefs.history.is_empty() {
+        list = list.child(header);
+        if self.d.prefs.history.is_empty() {
             return list.child(self.empty_state(
-                &HISTORY,
+                HISTORY,
                 "No history",
                 "File transfers and network test results will appear here.",
             ));
         }
 
-        let query = self.s.history_search.text.trim().to_lowercase();
+        let query = self
+            .d
+            .history_search
+            .read(self.cx)
+            .text()
+            .trim()
+            .to_lowercase();
         let records: Vec<_> = self
-            .s
+            .d
             .prefs
             .history
             .iter()
             .enumerate()
-            .filter(|(_, r)| self.s.history_filter.matches(r))
+            .filter(|(_, r)| self.d.history_filter.matches(r))
             .filter(|(_, r)| r.matches_search(&query))
             .collect();
 
-        list = list.child(self.page_tabs(
-            "history-filters",
-            "History",
-            HistoryFilter::ALL.map(|(filter, name)| {
-                (
-                    name,
-                    None,
-                    filter == self.s.history_filter,
-                    Action::HistoryFilter(filter),
-                )
-            }),
-        ));
+        list = list.child(
+            self.page_tabs(
+                "history-filters",
+                HistoryFilter::ALL.map(|(filter, name)| {
+                    (
+                        name,
+                        None,
+                        filter == self.d.history_filter,
+                        Action::HistoryFilter(filter),
+                    )
+                }),
+            )
+            .debug_selector(|| "history-filters".into()),
+        );
 
         if records.is_empty() {
             return list.child(
                 self.empty_state(
-                    &crate::art::MAGNIFYING_GLASS,
+                    MAGNIFYING_GLASS,
                     "No matching activity",
                     "Try another search or change the filter.",
                 )
                 .child(self.button(
+                    "reset-history",
                     "Show all activity",
                     None,
                     Action::ResetHistory,
@@ -98,11 +115,13 @@ impl Ui<'_> {
                 done,
                 bytes(total)
             ))
-            .key("history-summary"),
+            .debug_selector(|| "history-summary".into()),
         );
 
+        const MAX_VISIBLE_HISTORY: usize = 50;
+        let matching_count = records.len();
         let mut entries = self.panel();
-        for (n, (i, r)) in records.into_iter().enumerate() {
+        for (n, (i, r)) in records.into_iter().take(MAX_VISIBLE_HISTORY).enumerate() {
             if n > 0 {
                 entries = entries.child(self.divider());
             }
@@ -126,57 +145,72 @@ impl Ui<'_> {
             }
             stats.push(duration(r.elapsed));
             if r.bytes > 0 && r.elapsed >= 0.05 {
-                stats.insert(0, speed(r.bytes as f64 / r.elapsed, self.s.prefs.gbits));
+                stats.insert(0, speed(r.bytes as f64 / r.elapsed, self.d.prefs.gbits));
             }
 
             let mut right = col()
-                .gap(8.0)
+                .flex_shrink_0()
+                .gap(px(6.))
                 .items_end()
                 .child(self.status_pill(complete))
-                .child(txt(ago(r.when), self.k.ty.text_xsmall, self.k.c.text_faint));
+                .child(self.xsmall(ago(r.when), self.p.text_faint));
             if let Some(path) = &r.destination {
+                let folder_selector = format!("folder-{i}");
                 right = right.child(
-                    self.link("Open folder", Some(&FOLDER), Action::Folder(path.clone()))
-                        .mr(-10.0)
-                        .key(format!("folder-{i}")),
+                    self.link(
+                        SharedString::from(folder_selector.clone()),
+                        "Open folder",
+                        Some(FOLDER),
+                        Action::Folder(path.clone()),
+                    )
+                    .mr(px(-10.))
+                    .debug_selector(move || folder_selector.clone()),
                 );
             }
             if !r.paths.is_empty() {
+                let retry_key = format!("retry-{i}");
+                let retry_sel = retry_key.clone();
                 right = right.child(
-                    self.link("Review & retry", Some(&UPLOAD), Action::Retry(i))
-                        .mr(-10.0)
-                        .key(format!("retry-{i}")),
+                    self.link(
+                        SharedString::from(retry_key),
+                        "Review & retry",
+                        Some(UPLOAD),
+                        Action::Retry(i),
+                    )
+                    .debug_selector(move || retry_sel.clone())
+                    .mr(px(-10.)),
                 );
             }
 
-            let mut middle = col().gap(3.0).grow(1.0).shrink().min_w(0.0).child(
+            let mut middle = col().gap(px(3.)).flex_1().min_w_0().child(
                 self.label(format!("{} · {}", r.kind.label(), r.peer))
                     .truncate(),
             );
             if !detail.is_empty() {
-                middle = middle.child(self.sub(detail.clone()).truncate().help(detail));
+                middle = middle.child(self.sub(detail).truncate());
             }
             middle = middle.child(self.num_sub(stats.join(" · ")).truncate());
             if !complete {
-                middle = middle.child(
-                    txt(r.status.clone(), self.k.ty.text_xsmall, self.k.c.warning.fg)
-                        .w_full()
-                        .wrap_anywhere(),
-                );
+                middle = middle.child(self.xsmall(r.status.clone(), self.p.warning.fg));
             }
             entries = entries.child(
                 row()
-                    .key(format!("history-{i}"))
                     .w_full()
-                    .px(16.0)
-                    .py(12.0)
-                    .gap(12.0)
-                    .center_y()
+                    .px(px(16.))
+                    .py(px(12.))
+                    .gap(px(12.))
                     .child(self.symbol(transfer_icon(r.kind)))
                     .child(middle)
                     .child(right),
             );
         }
-        list.child(entries.key("history-entries"))
+        if matching_count > MAX_VISIBLE_HISTORY {
+            entries = entries.child(self.divider()).child(
+                row().px(px(16.)).py(px(10.)).child(self.sub(format!(
+                    "Showing {MAX_VISIBLE_HISTORY} of {matching_count} matching entries · Use search or filters to narrow results"
+                ))),
+            );
+        }
+        list.child(entries)
     }
 }

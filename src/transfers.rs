@@ -1,13 +1,13 @@
 use crate::prefs::{COMPLETE_STATUS, JobKind, Record};
-use tethr::{
-    network::{FinishOutcome, Peer, Server},
-    transfer::Control,
-};
 use std::{
     collections::VecDeque,
     fs,
     path::{Path, PathBuf},
     time::{Instant, SystemTime},
+};
+use tethr::{
+    network::{FinishOutcome, Peer, Server},
+    transfer::Control,
 };
 
 #[derive(Clone)]
@@ -76,7 +76,10 @@ impl Job {
 pub enum DiskBench {
     #[default]
     Idle,
-    Running { dir: PathBuf },
+    Running {
+        id: u64,
+        dir: PathBuf,
+    },
     Finished(Result<String, String>),
 }
 
@@ -93,6 +96,8 @@ impl DiskBench {
     }
 }
 
+const MAX_COMPLETED_JOBS: usize = 50;
+
 pub struct TransferManager {
     pub jobs: Vec<Job>,
     pub queue: VecDeque<QueuedSend>,
@@ -104,6 +109,7 @@ impl TransferManager {
             jobs: Vec::new(),
             queue: pending
                 .into_iter()
+                .filter(|(peer, _)| !peer.session_only)
                 .map(|(peer, paths)| QueuedSend { peer, paths })
                 .collect(),
         }
@@ -122,28 +128,33 @@ impl TransferManager {
     }
 
     pub fn pending_for_save(&self) -> Vec<(Peer, Vec<PathBuf>)> {
-        self.queue
+        // Persist interrupted active sends ahead of already-queued sends so
+        // restart preserves priority order, and never persist session-only peers.
+        self.jobs
             .iter()
-            .map(|q| (q.peer.clone(), q.paths.clone()))
+            .filter(|j| j.kind == JobKind::Send && j.is_active() && !j.peer.session_only)
+            .map(|j| (j.peer.clone(), j.paths.clone()))
             .chain(
-                self.jobs
+                self.queue
                     .iter()
-                    .filter(|j| j.kind == JobKind::Send && j.is_active())
-                    .map(|j| (j.peer.clone(), j.paths.clone())),
+                    .filter(|q| !q.peer.session_only)
+                    .map(|q| (q.peer.clone(), q.paths.clone())),
             )
             .collect()
     }
 
     pub fn requeue_active_sends(&mut self) {
-        for j in self
+        let active: Vec<QueuedSend> = self
             .jobs
             .iter()
             .filter(|j| j.kind == JobKind::Send && j.is_active())
-        {
-            self.queue.push_back(QueuedSend {
+            .map(|j| QueuedSend {
                 peer: j.peer.clone(),
                 paths: j.paths.clone(),
-            });
+            })
+            .collect();
+        for item in active.into_iter().rev() {
+            self.queue.push_front(item);
         }
     }
 
@@ -171,7 +182,15 @@ impl TransferManager {
         records
     }
 
-    pub fn on_progress(&mut self, id: u64, done: u64, total: u64, speed: f64, name: String, index: usize) {
+    pub fn on_progress(
+        &mut self,
+        id: u64,
+        done: u64,
+        total: u64,
+        speed: f64,
+        name: String,
+        index: usize,
+    ) {
         if let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) {
             j.total = total;
             j.done = done;
@@ -211,6 +230,7 @@ impl TransferManager {
         j.elapsed = j
             .control
             .active_time()
+            .filter(|d| !d.is_zero())
             .unwrap_or_else(|| j.started.elapsed())
             .as_secs_f64();
         j.result = Some(status.clone());
@@ -242,30 +262,55 @@ impl TransferManager {
                 .unwrap_or_default()
                 .as_secs(),
         };
+        self.prune_completed();
         Some((record, note))
+    }
+
+    fn prune_completed(&mut self) {
+        let completed = self.jobs.iter().filter(|j| !j.is_active()).count();
+        if completed <= MAX_COMPLETED_JOBS {
+            return;
+        }
+        let mut to_drop = completed - MAX_COMPLETED_JOBS;
+        self.jobs.retain(|j| {
+            if !j.is_active() && to_drop > 0 {
+                to_drop -= 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    pub fn run_queued_at(&mut self, index: usize, server: &Server, peers: &[Peer]) -> bool {
+        let Some(queued) = self.queue.get(index) else {
+            return false;
+        };
+        let peer_id = &queued.peer.id;
+        let busy = self
+            .jobs
+            .iter()
+            .any(|j| j.kind == JobKind::Send && j.peer.id == *peer_id && j.is_active());
+        if busy {
+            return false;
+        }
+        let Some(online) = peers.iter().find(|p| p.id == *peer_id) else {
+            return false;
+        };
+        let item = self.queue.remove(index).unwrap();
+        let (id, ctrl) = server.send(online.clone(), item.paths.clone());
+        let mut job = Job::new(id, online.clone(), JobKind::Send, ctrl);
+        job.paths = item.paths;
+        self.jobs.push(job);
+        true
     }
 
     pub fn run_queue(&mut self, server: &Server, peers: &[Peer]) {
         let mut i = 0;
         while i < self.queue.len() {
-            let peer_id = &self.queue[i].peer.id;
-            let busy = self
-                .jobs
-                .iter()
-                .any(|j| j.kind == JobKind::Send && j.peer.id == *peer_id && j.is_active());
-            if busy {
+            if !self.run_queued_at(i, server, peers) {
                 i += 1;
-                continue;
             }
-            let Some(online) = peers.iter().find(|p| p.id == *peer_id) else {
-                i += 1;
-                continue;
-            };
-            let item = self.queue.remove(i).unwrap();
-            let (id, ctrl) = server.send(online.clone(), item.paths.clone());
-            let mut job = Job::new(id, online.clone(), JobKind::Send, ctrl);
-            job.paths = item.paths;
-            self.jobs.push(job);
         }
     }
 
@@ -274,7 +319,11 @@ impl TransferManager {
         let mut total = 0u64;
         let mut any_active = false;
         let mut all_paused = true;
-        for j in self.jobs.iter().filter(|j| j.is_active()) {
+        for j in self
+            .jobs
+            .iter()
+            .filter(|j| j.is_active() && j.kind != JobKind::SpeedTest)
+        {
             any_active = true;
             done = done.saturating_add(j.done);
             total = total.saturating_add(j.total);
