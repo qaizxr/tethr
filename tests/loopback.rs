@@ -1,16 +1,14 @@
-use tethr::{
-    adapters::{Adapter, LinkKind},
-    identity::Identity,
-    network::{ComparedDecision, Event, FinishOutcome, OfferDecision, Peer, Server},
-    transfer::*,
-};
-#[path = "perf/audit.rs"]
-mod audit;
 use std::{
     collections::HashSet,
     fs,
     net::{Ipv4Addr, SocketAddrV4, TcpListener},
     time::Duration,
+};
+use tethr::{
+    adapters::{Adapter, LinkKind},
+    identity::Identity,
+    network::{ComparedDecision, Event, FinishOutcome, OfferDecision, Peer, Server},
+    transfer::*,
 };
 fn event(server: &Server) -> Event {
     loop {

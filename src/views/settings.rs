@@ -327,7 +327,7 @@ impl View<'_, '_> {
                 .px(px(20.))
                 .py(px(18.))
                 .gap(px(8.))
-                .child(brand_lockup(true))
+                .child(brand_lockup())
                 .child(
                     row()
                         .gap(px(8.))

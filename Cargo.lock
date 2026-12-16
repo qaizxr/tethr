@@ -2244,7 +2244,7 @@ dependencies = [
  "rand 0.9.5",
  "raw-window-handle",
  "regex",
- "resvg 0.49.0",
+ "resvg",
  "schemars",
  "seahash",
  "serde",
@@ -2259,7 +2259,7 @@ dependencies = [
  "ttf-parser",
  "unicode-segmentation",
  "url",
- "usvg 0.49.0",
+ "usvg",
  "uuid",
  "waker-fn",
  "web-time",
@@ -2338,7 +2338,7 @@ dependencies = [
  "paste",
  "raw-window-handle",
  "regex",
- "resvg 0.49.0",
+ "resvg",
  "ropey",
  "rust-i18n",
  "schemars",
@@ -2412,7 +2412,7 @@ dependencies = [
  "profiling",
  "rand 0.9.5",
  "raw-window-handle",
- "resvg 0.49.0",
+ "resvg",
  "schemars",
  "seahash",
  "serde",
@@ -2427,7 +2427,7 @@ dependencies = [
  "ttf-parser",
  "unicode-segmentation",
  "url",
- "usvg 0.49.0",
+ "usvg",
  "uuid",
  "waker-fn",
  "windows 0.62.2",
@@ -6024,23 +6024,8 @@ dependencies = [
  "rgb",
  "svgtypes",
  "tiny-skia",
- "usvg 0.49.0",
+ "usvg",
  "zune-jpeg",
-]
-
-[[package]]
-name = "resvg"
-version = "0.50.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77bb4b284cf8a5c8ae721594af53387fb755d2196fddb32b2acfb4fa9251fa0c"
-dependencies = [
- "bytemuck",
- "log",
- "pico-args",
- "rgb",
- "svgtypes",
- "tiny-skia",
- "usvg 0.50.0",
 ]
 
 [[package]]
@@ -6982,7 +6967,6 @@ dependencies = [
  "raw-window-handle",
  "rayon",
  "rcgen",
- "resvg 0.50.0",
  "rfd",
  "serde",
  "serde_json",
@@ -7526,25 +7510,6 @@ dependencies = [
  "unicode-script",
  "unicode-vo",
  "xmlwriter",
-]
-
-[[package]]
-name = "usvg"
-version = "0.50.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bdb896f04730b97805bbc3191fc57e4bf03face0f14577dd42e783c4d8c98802"
-dependencies = [
- "data-url",
- "imagesize",
- "kurbo",
- "log",
- "pico-args",
- "roxmltree",
- "simplecss",
- "siphasher",
- "strict-num",
- "svgtypes",
- "tiny-skia-path",
 ]
 
 [[package]]

@@ -58,7 +58,6 @@ windows = { version = "0.62", features = [
 [dev-dependencies]
 gpui = { version = "0.3.0", default-features = false, features = ["test-support"] }
 gpui_platform = { version = "0.3.0", default-features = false, features = ["test-support"] }
-resvg = { version = "0.50", default-features = false }
 
 [build-dependencies]
 embed-resource = "3"

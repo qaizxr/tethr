@@ -42,7 +42,6 @@ pub struct Selection {
 impl Selection {
     /// Look up an entry by top-level relative path, falling back to
     /// case-insensitive matching on Windows.
-    #[allow(dead_code)]
     pub fn entry_for(&self, name: &str) -> Option<&Entry> {
         self.entries.get(name).or_else(|| {
             #[cfg(windows)]

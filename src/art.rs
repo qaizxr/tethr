@@ -41,25 +41,18 @@ pub fn glyph_inherited(icon: Icon, size_px: f32) -> KitIcon {
     KitIcon::new(icon).with_size(Size::Size(px(size_px)))
 }
 
-pub fn brand_lockup(dark: bool) -> Div {
-    static LIGHT: LazyLock<Arc<gpui::Image>> = LazyLock::new(|| {
-        Arc::new(gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
-            include_bytes!("../assets/brand/lockup-light.png").to_vec(),
-        ))
-    });
+pub fn brand_lockup() -> Div {
     static DARK: LazyLock<Arc<gpui::Image>> = LazyLock::new(|| {
         Arc::new(gpui::Image::from_bytes(
             gpui::ImageFormat::Png,
             include_bytes!("../assets/brand/lockup-dark.png").to_vec(),
         ))
     });
-    let img = if dark { DARK.clone() } else { LIGHT.clone() };
     div()
         .w(px(144.))
         .h(px(36.))
         .flex_shrink_0()
-        .child(gpui::img(img).size_full())
+        .child(gpui::img(DARK.clone()).size_full())
 }
 
 /// Ink symbol of the primary icon on the 512×512 master canvas, without the
@@ -72,8 +65,8 @@ const LOGO_SYMBOL: &[u8] =
 </svg>"#;
 
 /// Optically enlarged small-size variant: at 16px the master's 56-unit stroke
-/// thins to ~2px, so the symbol is scaled up slightly and given a 64-unit
-/// stroke to stay crisp and legible (mirrors `build_brand.rs`).
+/// thins to ~2px, so the symbol is scaled up slightly with a 64-unit stroke
+/// to stay crisp and legible.
 const LOGO_SYMBOL_SMALL: &[u8] =
     br#"<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
     <path d="M128 384L368 144M192 144H368V320" fill="none" stroke="black" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"/>
@@ -81,11 +74,8 @@ const LOGO_SYMBOL_SMALL: &[u8] =
 
 /// The Tethr app mark (lime tile) at a given size.
 ///
-/// Drawn as a vector tile + vector symbol rather than the 256px
-/// `assets/tethr.png` scaled down by the GPU: downscaling a raster 16×
-/// aliases the diagonal and ring (the "jagged" title-bar icon), while the
-/// layered vectors rasterize at the exact display size and stay crisp at
-/// any Windows scaling factor.
+/// Drawn as layered vectors rather than a scaled raster so the mark stays
+/// crisp at any Windows DPI scaling factor.
 pub fn logo_mark(size_px: f32) -> Div {
     let symbol = if size_px < 28. {
         LOGO_SYMBOL_SMALL
