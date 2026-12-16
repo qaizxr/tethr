@@ -362,7 +362,7 @@ pub fn disk_test(dir: &Path) -> anyhow::Result<String> {
         f.read_exact(&mut block)?
     }
     Ok(format!(
-        "Write {write:.0} MiB/s · Cached read {:.0} MiB/s",
+        "Write {write:.0} MB/s · Read {:.0} MB/s",
         128. / now.elapsed().as_secs_f64().max(0.001)
     ))
 }

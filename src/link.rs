@@ -160,8 +160,7 @@ impl ActiveServer {
     ) -> anyhow::Result<(Self, Option<String>)> {
         let id = Identity::load(storage_dir)?;
         let warning = id.session_only().then(|| {
-            "Windows profile unavailable. This key expires at sign-out. Confirm each pairing and transfer."
-                .to_owned()
+            "Temporary session — you’ll be asked to confirm connections again next time.".to_owned()
         });
         let server = Server::start(adapter.clone(), port, name.clone(), id, trusted)?;
         Ok((
@@ -393,7 +392,39 @@ impl LinkState {
         preferred_wired
             .as_ref()
             .and_then(|name| adapters.iter().find(|a| !a.is_wifi() && a.name == *name))
-            .or_else(|| LinkKind::best(adapters))
+            // Wi-Fi is never selected automatically: it must be chosen manually.
+            .or_else(|| LinkKind::Ethernet.adapter(adapters))
+            .or_else(|| LinkKind::Usb.adapter(adapters))
             .cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    fn adapter(kind: LinkKind) -> Adapter {
+        Adapter {
+            name: "test".into(),
+            ip: Ipv4Addr::new(192, 168, 1, 10),
+            prefix: 24,
+            speed: 1_000_000_000,
+            kind,
+        }
+    }
+
+    #[test]
+    fn auto_start_only_uses_wired_adapters() {
+        let link = LinkState::default();
+        assert!(link.pick_auto_adapter(&[adapter(LinkKind::Wifi)]).is_none());
+        let picked = link
+            .pick_auto_adapter(&[adapter(LinkKind::Wifi), adapter(LinkKind::Ethernet)])
+            .unwrap();
+        assert_eq!(picked.kind, LinkKind::Ethernet);
+        let picked = link
+            .pick_auto_adapter(&[adapter(LinkKind::Wifi), adapter(LinkKind::Usb)])
+            .unwrap();
+        assert_eq!(picked.kind, LinkKind::Usb);
     }
 }

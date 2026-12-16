@@ -31,7 +31,11 @@ fn main() {
     if shell::forward_to_existing(&cli_paths) {
         return;
     }
-    gpui_platform::application()
+    gpui_kit::application()
+        // `Assets` is only Kit's default component bundle (a subset of
+        // Lucide); Tethr icons such as Wifi, Plug, Gauge and Clock are not
+        // in it and rendered blank. `AllAssets` embeds the full catalog.
+        .with_assets(gpui_kit::assets::AllAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             tethr::init(cx);
@@ -60,7 +64,7 @@ fn main() {
                 680.0_f32.min(max_h)
             };
             let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
-            cx.open_window(
+            gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(740.), px(540.))),
@@ -71,7 +75,8 @@ fn main() {
                     }),
                     ..Default::default()
                 },
-                move |w, cx| {
+                cx,
+                move |w: &mut gpui::Window, cx: &mut gpui::App| {
                     w.set_window_title("Tethr");
                     cx.new(move |cx| Desktop::new(prefs, cli_paths, w, cx))
                 },

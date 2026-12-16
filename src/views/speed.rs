@@ -4,17 +4,21 @@ use super::{
 };
 use crate::{
     app::Action,
-    art::{CHECK, CLOSE, FOLDER, GAUGE, LAN, PC, glyph},
+    art::{CHECK, CLOSE, FOLDER, GAUGE, PC, glyph},
     prefs::{JobKind, SpeedTab},
     transfers::DiskBench,
 };
-use gpui::{Animation, Div, SharedString, div, prelude::*, px, relative};
-use std::time::Duration;
-use tethr::components::controls;
+use gpui::{Div, SharedString, div, prelude::*, px};
+use gpui_kit::component::{
+    Sizable, Size,
+    progress::{Progress, ProgressCircle},
+};
 
 impl View<'_, '_> {
     fn gauge(&self, frac: f32, value: &str, sub: &str) -> Div {
-        let ring = controls::progress_circle(frac, 164., 10., self.p.icon_accent, self.p.layer_03);
+        let ring = ProgressCircle::new("speed-gauge")
+            .value(frac * 100.)
+            .with_size(Size::Size(px(164.)));
         let val_size = if value.len() >= 11 {
             15.
         } else if value.len() >= 9 {
@@ -46,12 +50,13 @@ impl View<'_, '_> {
                             val_size,
                             560.,
                             val_size + 4.,
-                            self.p.text_base,
+                            self.th.foreground,
                         )
                         .whitespace_nowrap(),
                     )
                     .child(
-                        txt(sub.to_owned(), 11., 440., 16., self.p.text_muted).whitespace_nowrap(),
+                        txt(sub.to_owned(), 11., 440., 16., self.th.muted_foreground)
+                            .whitespace_nowrap(),
                     ),
             )
     }
@@ -61,20 +66,9 @@ impl View<'_, '_> {
             "test-tabs",
             [
                 ("Network", SpeedTab::Network),
-                ("Local drive", SpeedTab::Drive),
+                ("Save folder", SpeedTab::Drive),
             ]
             .map(|(name, tab)| (name, None, self.d.speed_tab == tab, Action::SpeedTab(tab))),
-        )
-    }
-
-    fn units(&self) -> Div {
-        self.segmented(
-            "speed-units",
-            vec![
-                ("MB/s".into(), !self.d.prefs.gbits, Action::SetUnits(false)),
-                ("Gbps".into(), self.d.prefs.gbits, Action::SetUnits(true)),
-            ],
-            true,
         )
     }
 
@@ -105,38 +99,27 @@ impl View<'_, '_> {
         }
 
         if active_peer.is_none() && running.is_none() {
-            let serving = self.d.link.is_running();
             return page.child(
-                self.prompt_card(
-                    GAUGE,
-                    if serving {
-                        "Choose a laptop to test"
-                    } else {
-                        "Test your network speed"
-                    },
-                )
-                .child(
-                    self.sub(
-                        "Measure the connection between two laptops without writing files to disk.",
-                    )
-                    .text_center(),
-                )
-                .child(
-                    row().justify_center().gap(px(10.)).child(
-                        self.button(
-                            "speed-connect",
-                            if serving {
-                                "Find a laptop"
-                            } else {
-                                "Choose network"
-                            },
-                            Some(if serving { PC } else { LAN }),
-                            Action::SetupSpeed,
-                            true,
+                self.prompt_card(GAUGE, "Test your connection speed")
+                    .child(
+                        self.sub(
+                            "Check how fast two connected laptops can transfer data, without saving any files.",
                         )
-                        .debug_selector(|| "speed-connect".into()),
+                        .max_w(px(440.))
+                        .text_center(),
+                    )
+                    .child(
+                        row().justify_center().gap(px(10.)).child(
+                            self.button(
+                                "speed-connect",
+                                "Connect a laptop",
+                                Some(PC),
+                                Action::SetupSpeed,
+                                true,
+                            )
+                            .debug_selector(|| "speed-connect".into()),
+                        ),
                     ),
-                ),
             );
         }
 
@@ -187,19 +170,10 @@ impl View<'_, '_> {
             .min_w_0()
             .child(self.label(target).truncate());
         if let Some(a) = self.d.link.active_adapter() {
-            target_col = target_col.child(
-                self.sub(format!("{} · {}", a.name, a.speed_label()))
-                    .truncate(),
-            );
+            target_col = target_col.child(self.sub(a.summary()).truncate());
         }
 
-        let mut net = self.card().gap(px(16.)).child(
-            row()
-                .justify_between()
-                .gap(px(8.))
-                .child(target_col)
-                .child(self.units()),
-        );
+        let mut net = self.card().gap(px(16.)).child(target_col);
 
         let peers = self.d.link.peers();
         let selected_idx = self.d.link.running().map_or(0, |s| s.selected_peer);
@@ -223,7 +197,7 @@ impl View<'_, '_> {
                     .flex_1()
                     .min_w(px(200.))
                     .gap(px(10.))
-                    .child(self.section("Throughput"))
+                    .child(self.section("Speed"))
                     .child(self.graph(&job.samples)),
             );
         }
@@ -269,7 +243,7 @@ impl View<'_, '_> {
                     row()
                         .justify_center()
                         .gap(px(8.))
-                        .child(glyph(CHECK, 15., self.p.success.fg))
+                        .child(glyph(CHECK, 15., self.th.success))
                         .child(self.sub(format!(
                             "Average over {} · {} transferred",
                             duration(j.elapsed),
@@ -277,9 +251,10 @@ impl View<'_, '_> {
                         ))),
                 );
             } else {
-                net = net.child(
-                    self.warning(j.result.as_deref().unwrap_or("Network test interrupted.")),
-                );
+                net = net.child(self.warning(
+                    format!("speed-warning-{}", j.id),
+                    j.result.as_deref().unwrap_or("Speed test interrupted."),
+                ));
             }
         }
 
@@ -308,44 +283,42 @@ impl View<'_, '_> {
         let mut result = col().items_center().gap(px(12.)).py(px(20.));
         result = match &self.d.disk {
             DiskBench::Running { .. } => result
-                .child(self.busy("drive-spinner", "Testing local drive…"))
+                .child(self.busy("drive-spinner", "Testing save folder…"))
                 .child(
                     div()
                         .w(px(260.))
-                        .h(px(6.))
-                        .rounded_full()
-                        .overflow_hidden()
-                        .bg(self.p.layer_03)
                         .child(
-                            self.maybe_animate(
-                                div()
-                                    .h_full()
-                                    .rounded_full()
-                                    .w(relative(0.35))
-                                    .ml(relative(0.32))
-                                    .bg(self.p.icon_accent)
-                                    .opacity(0.85),
-                                "drive-indeterminate",
-                                Animation::new(Duration::from_millis(1200))
-                                    .repeat()
-                                    .with_easing(gpui::ease_in_out),
-                                |el, t| {
-                                    let pos = -0.35 + 1.35 * t;
-                                    el.ml(relative(pos))
-                                },
-                            ),
+                            Progress::new("drive-indeterminate")
+                                .loading(true)
+                                .with_size(Size::Small)
+                                .w_full(),
                         ),
                 ),
             DiskBench::Finished(Ok(v)) => result
-                .child(glyph(CHECK, 32., self.p.success.fg))
+                .child(
+                    div()
+                        .size(px(38.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(10.))
+                        .bg(self.th.success.opacity(0.16))
+                        .child(glyph(CHECK, 18., self.th.success)),
+                )
                 .child(self.label("Drive test complete"))
                 .child(self.metric(v.clone())),
-            DiskBench::Finished(Err(error)) => self.warning(format!("Drive test failed. {error}")),
+            DiskBench::Finished(Err(error)) => {
+                self.warning("drive-warning", format!("Drive test failed. {error}"))
+            }
+            // Boxed like the Network tab's prompt icon; a bare 32px
+            // outline glyph read as unfinished next to it.
             DiskBench::Idle => result
-                .child(glyph(FOLDER, 32., self.p.icon_muted))
-                .child(self.label("Test your save location"))
+                .child(self.symbol(FOLDER))
+                .child(self.label("Test your save folder"))
                 .child(
-                    self.sub("Writes a temporary 128 MiB file, then measures cached read speed.")
+                    self.sub("Writes a temporary 128 MB file to check how fast your drive can save files.")
+                        .max_w(px(420.))
                         .text_center(),
                 ),
         };

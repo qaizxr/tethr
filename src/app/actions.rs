@@ -20,11 +20,14 @@ impl Desktop {
             Action::Menu(_)
                 | Action::ToggleFiles(_)
                 | Action::ToggleNetwork
+                | Action::ToggleDevices
+                | Action::ToggleStagedReview
+                | Action::ToggleAdvanced
+                | Action::ToggleInboxOptions
                 | Action::SpeedTab(_)
                 | Action::HistoryFilter(_)
                 | Action::SetUnits(_)
                 | Action::ReduceMotion
-                | Action::SettingsCategory(_)
                 | Action::CopyAddress
                 | Action::ReviewPage(_)
                 | Action::Page(_)
@@ -32,7 +35,10 @@ impl Desktop {
         if !keep_message {
             self.clear_message();
         }
-        if !matches!(action, Action::Menu(_) | Action::ToggleFiles(_)) {
+        if !matches!(
+            action,
+            Action::Menu(_) | Action::ToggleFiles(_) | Action::CheckConnection(_)
+        ) {
             self.connection_help = None;
         }
         let previous_menu = self.open_menu.take();
@@ -60,6 +66,32 @@ impl Desktop {
                     w.focus(&self.manual.read(cx).focus_handle(cx), cx);
                 }
             }
+            Action::ToggleDevices => {
+                self.browsing_devices = !self.browsing_devices;
+                if !self.browsing_devices {
+                    self.network_details = false;
+                }
+            }
+            Action::CheckConnection(kind) => {
+                self.refresh();
+                self.connection_help = Some(kind);
+            }
+            Action::ReviewStaged => {
+                self.review_staged_offline = true;
+                self.browsing_devices = false;
+                let page = self.recommended_connection_page();
+                self.navigate(page, w, cx);
+                self.refresh();
+            }
+            Action::ToggleStagedReview => {
+                self.review_staged_offline = !self.review_staged_offline;
+            }
+            Action::ToggleAdvanced => {
+                self.show_advanced = !self.show_advanced;
+            }
+            Action::ToggleInboxOptions => {
+                self.inbox_options_open = !self.inbox_options_open;
+            }
             Action::ToggleFiles(id) => {
                 if let Some(job) = self.transfers.jobs.iter_mut().find(|j| j.id == id) {
                     job.expanded = !job.expanded;
@@ -67,24 +99,22 @@ impl Desktop {
             }
             Action::Page(p) => {
                 self.setup_speed = false;
-                if p == Page::Home && self.direct.is_open() {
-                    // Pressing Home again leaves the Wi-Fi Direct picker.
+                if self.direct.is_open() && p != Page::Wifi {
                     self.direct.close();
                     self.ensure_auto_server();
                 }
+                if p.is_connection() {
+                    self.browsing_devices = false;
+                    self.review_staged_offline = false;
+                }
                 self.navigate(p, w, cx);
-                if p == Page::Receive || p == Page::Adapter {
+                if p == Page::Wifi {
+                    // The Wi-Fi screen searches as soon as it is opened.
+                    self.ensure_wifi_searching(true);
+                }
+                if p == Page::Inbox || p.is_connection() {
                     self.refresh();
                 }
-            }
-            Action::SettingsCategory(category) => {
-                self.settings_category = category;
-                self.search.update(cx, |input, cx| input.clear(w, cx));
-                self.settings_scroll.set_offset(Default::default());
-            }
-            Action::CheckConnection(kind) => {
-                self.refresh();
-                self.connection_help = Some(kind);
             }
             Action::Start(expected) => {
                 if self.edits.take().is_some() {
@@ -137,7 +167,14 @@ impl Desktop {
                 let dir = self.prefs.dir.clone();
                 std::thread::spawn(move || {
                     let (text, error) = match transfer::discard_partials(&dir) {
-                        Ok(n) => (format!("Discarded {n} partial files."), false),
+                        Ok(n) => (
+                            if n == 0 {
+                                "No leftover files found.".into()
+                            } else {
+                                format!("Cleared {n} leftover files.")
+                            },
+                            false,
+                        ),
                         Err(e) => (e.to_string(), true),
                     };
                     let _ = tx.send(Local::Message { text, error });
@@ -149,17 +186,13 @@ impl Desktop {
             }
             Action::SetupSpeed => {
                 self.setup_speed = true;
-                let target = if self.link.is_running() {
-                    Page::Devices
-                } else {
-                    Page::Adapter
-                };
-                self.navigate(target, w, cx);
+                self.browsing_devices = true;
+                let page = self.recommended_connection_page();
+                self.navigate(page, w, cx);
                 self.refresh();
             }
             Action::CopyAddress => {
-                if let Some(active) = self.link.running() {
-                    let address = format!("{}:{}", active.adapter.ip, active.port);
+                if let Some(address) = self.format_local_address() {
                     cx.write_to_clipboard(ClipboardItem::new_string(address));
                     self.copy_addr_until = Some(Instant::now() + Duration::from_secs(2));
                 }
@@ -178,7 +211,7 @@ impl Desktop {
                     cx.notify();
                     return;
                 };
-                let raw = self.manual.read(cx).text().trim().to_owned();
+                let raw = self.manual.read(cx).value().trim().to_owned();
                 let parsed = raw
                     .parse::<SocketAddrV4>()
                     .ok()
@@ -194,7 +227,7 @@ impl Desktop {
                             || self.adapters.iter().any(|a| a.ip == *addr.ip()) =>
                     {
                         self.set_error(
-                            "That is this laptop’s own address. Enter the other laptop’s IP address.",
+                            "That’s this laptop’s own address. Enter the other laptop’s address instead.",
                         );
                     }
                     Some(addr) => {
@@ -204,9 +237,7 @@ impl Desktop {
                         }
                     }
                     None => {
-                        self.set_error(
-                            "Enter a valid IPv4 address, optionally followed by a port.",
-                        );
+                        self.set_error("Enter a valid address, like 192.168.1.24.");
                     }
                 }
             }
@@ -220,7 +251,9 @@ impl Desktop {
                     false
                 };
                 if valid && self.page != Page::Speed {
-                    self.navigate(Page::Ready, w, cx);
+                    self.browsing_devices = false;
+                    let page = self.active_connection_page();
+                    self.navigate(page, w, cx);
                 }
             }
             Action::Pair(ok) => {
@@ -258,7 +291,8 @@ impl Desktop {
                 if let Some(o) = self.link.running_mut().and_then(|s| s.offers.front_mut())
                     && o.begin_compare(dir)
                 {
-                    self.set_info("Comparing local and incoming checksums…");
+                    self.inbox_options_open = true;
+                    self.set_info("Checking for matching files…");
                 }
             }
             Action::Conflict(c) => {
@@ -288,7 +322,18 @@ impl Desktop {
                     }
                 }
                 if waiting_for_compare {
-                    self.set_info("Waiting for file comparison to finish…");
+                    self.set_info("Waiting for file check to finish…");
+                } else {
+                    self.inbox_options_open = false;
+                    let has_more = self.link.running().is_some_and(|s| !s.offers.is_empty());
+                    if !has_more && self.page == Page::Inbox {
+                        let target = if ok {
+                            Page::Transfers
+                        } else {
+                            self.active_connection_page()
+                        };
+                        self.navigate(target, w, cx);
+                    }
                 }
                 self.maybe_flush_pending_restart();
             }
@@ -329,6 +374,7 @@ impl Desktop {
                 if let Some(peer) = self.link.current_peer().cloned() {
                     if let Some(paths) = self.staged.take_ready() {
                         self.transfers.queue.push_back(QueuedSend { peer, paths });
+                        self.review_staged_offline = false;
                         self.navigate(Page::Transfers, w, cx);
                         if let Some(active) = self.link.running() {
                             self.transfers.run_queue(&active.server, &active.peers);
@@ -336,7 +382,7 @@ impl Desktop {
                         persist = true;
                     }
                 } else {
-                    self.set_error("Connect to a laptop first, then start the transfer.");
+                    self.set_error("Connect to a laptop first, then send your files.");
                 }
             }
             Action::Reorder(i) => {
@@ -367,7 +413,7 @@ impl Desktop {
                     self.history_filter = HistoryFilter::All;
                 }
                 self.history_search
-                    .update(cx, |input, cx| input.clear(w, cx));
+                    .update(cx, |input, cx| input.set_value("", w, cx));
                 w.focus(&self.history_search.read(cx).focus_handle(cx), cx);
             }
             Action::Benchmark => {
@@ -425,7 +471,7 @@ impl Desktop {
             }
             Action::ClearHistory if previous_menu == Some(MenuId::ClearHistory) => {
                 self.history_search
-                    .update(cx, |input, cx| input.clear(w, cx));
+                    .update(cx, |input, cx| input.set_value("", w, cx));
                 self.history_filter = HistoryFilter::All;
                 self.prefs.history.clear();
                 self.transfers.jobs.retain(Job::is_active);
@@ -438,12 +484,10 @@ impl Desktop {
                 {
                     let files = r.paths.clone();
                     self.add_paths(files);
-                    let target = if self.link.peers().is_empty() {
-                        self.home()
-                    } else {
-                        Page::Send
-                    };
-                    self.navigate(target, w, cx);
+                    self.browsing_devices = false;
+                    self.review_staged_offline = self.link.peers().is_empty();
+                    let page = self.recommended_connection_page();
+                    self.navigate(page, w, cx);
                 }
             }
             Action::Folder(path) => shell::open_folder(&path),
@@ -524,7 +568,6 @@ impl Desktop {
                 self.prefs.background = !self.prefs.background;
                 persist = true;
             }
-            Action::Refresh => self.refresh(),
         }
         if persist {
             self.persist_window_and_prefs(w);

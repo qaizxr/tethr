@@ -64,13 +64,22 @@ impl Adapter {
 
     pub fn speed_label(&self) -> String {
         match self.speed {
-            0 | u64::MAX => "Link speed unknown".into(),
+            0 | u64::MAX => String::new(),
             n if n >= 1_000_000_000 && n.is_multiple_of(1_000_000_000) => {
                 format!("{} Gbps", n / 1_000_000_000)
             }
             n if n >= 1_000_000_000 => format!("{:.1} Gbps", n as f64 / 1e9),
             n if n >= 1_000_000 => format!("{} Mbps", n / 1_000_000),
             n => format!("{} Kbps", n / 1_000),
+        }
+    }
+
+    pub fn summary(&self) -> String {
+        let speed = self.speed_label();
+        if speed.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{} · {speed}", self.name)
         }
     }
 }
@@ -103,6 +112,8 @@ const VIRTUAL_TOKENS: &[&str] = &[
     "docker",
     "nordlynx",
     "hamachi",
+    "wi-fi direct",
+    "hosted network",
 ];
 
 pub fn list() -> Result<Vec<Adapter>> {
@@ -187,6 +198,10 @@ pub fn list() -> Result<Vec<Adapter>> {
                 let ip = Ipv4Addr::from(sock.sin_addr.S_un.S_addr.to_ne_bytes());
                 if ip.is_loopback()
                     || ip.is_unspecified()
+                    // A Wi-Fi adapter with only a link-local address is not
+                    // connected to a network; wired adapters may legitimately
+                    // use link-local addressing for a direct cable link.
+                    || (kind == LinkKind::Wifi && ip.is_link_local())
                     || entry.OnLinkPrefixLength == 0
                     || entry.OnLinkPrefixLength > 32
                 {

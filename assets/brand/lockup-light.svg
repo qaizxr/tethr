@@ -1,9 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="560" height="140" viewBox="532 72 560 140">
   <title>Tethr for light backgrounds</title>
   <g transform="translate(495.2 34.5) scale(.42)" color="#0D0D0B">
-  <path d="M153 359L314 198" fill="none" stroke="currentColor" stroke-width="36"/>
-  <circle cx="153" cy="359" r="50" fill="currentColor"/>
-  <circle cx="345" cy="167" r="46" fill="none" stroke="currentColor" stroke-width="36"/>
+  <path d="M146 366L358 154M204 154H358V308" fill="none" stroke="currentColor" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
   <path transform="translate(732.9 202.5) scale(.72)" d="M0-132V-22A22 22 0 0 0 22 0H32M-28-96H36M66-48H162A48 48 0 1 0 150.8-17.1M220-132V-22A22 22 0 0 0 242 0H252M192-96H256M294-168V0M294-48A48 48 0 0 1 390-48V0M434-96V0M434-48A48 48 0 0 1 482-96" fill="none" stroke="#0D0D0B" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

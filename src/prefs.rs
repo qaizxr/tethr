@@ -88,17 +88,13 @@ pub enum HistoryFilter {
     All,
     Sent,
     Received,
-    SpeedTest,
-    Interrupted,
 }
 
 impl HistoryFilter {
-    pub const ALL: [(Self, &'static str); 5] = [
+    pub const ALL: [(Self, &'static str); 3] = [
         (Self::All, "All"),
         (Self::Sent, "Sent"),
         (Self::Received, "Received"),
-        (Self::SpeedTest, "Speed tests"),
-        (Self::Interrupted, "Interrupted"),
     ];
 
     pub fn matches(self, record: &Record) -> bool {
@@ -106,47 +102,6 @@ impl HistoryFilter {
             Self::All => true,
             Self::Sent => record.kind == JobKind::Send,
             Self::Received => record.kind == JobKind::Receive,
-            Self::SpeedTest => record.kind == JobKind::SpeedTest,
-            Self::Interrupted => !record.is_complete(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum SettingsCategory {
-    #[default]
-    General,
-    Transfers,
-    Network,
-    About,
-}
-
-impl SettingsCategory {
-    pub const ALL: [Self; 4] = [Self::General, Self::Transfers, Self::Network, Self::About];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::General => "General",
-            Self::Transfers => "Transfers",
-            Self::Network => "Network",
-            Self::About => "About",
-        }
-    }
-
-    pub fn keywords(self) -> &'static str {
-        match self {
-            Self::General => {
-                "general startup launch sign in explorer background system tray windows close idle send with tethr motion animations"
-            }
-            Self::Transfers => {
-                "transfers destination folder files downloads conflicts overwrite existing files keep both replace skip discard unfinished speed units gbps mb/s performance"
-            }
-            Self::Network => {
-                "network device computer name server port address security trusted devices auto-accept automatic accept forget pairing"
-            }
-            Self::About => {
-                "about version hammerscale keyboard shortcuts diagnostics export logs troubleshooting"
-            }
         }
     }
 }

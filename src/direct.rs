@@ -394,7 +394,7 @@ fn connect_device(
         }
     }
     if pairs.is_empty() {
-        bail!("Windows did not provide a Wi-Fi Direct IPv4 connection. Try regular Wi-Fi.");
+        bail!("Couldn’t create a direct wireless link. Try using the same Wi-Fi network instead.");
     }
     for attempt in 0..20 {
         if cancel.load(Ordering::Acquire) {
@@ -443,5 +443,5 @@ fn connect_device(
             }
         }
     }
-    bail!("Windows did not provide a Wi-Fi Direct IPv4 connection. Try regular Wi-Fi.")
+    bail!("Couldn’t create a direct wireless link. Try using the same Wi-Fi network instead.")
 }

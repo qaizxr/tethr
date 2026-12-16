@@ -1,8 +1,8 @@
 mod chrome;
+mod connection;
 mod devices;
 mod format;
 mod history;
-mod home;
 mod inbox;
 mod input;
 mod primitives;
@@ -10,19 +10,24 @@ mod send;
 mod settings;
 mod speed;
 mod transfers;
+mod workspace;
 
 use self::primitives::{View, col};
 use crate::{
     app::{Desktop, Page, SIDEBAR_EXPANDED_WIDTH},
     scroll,
 };
-use gpui::{Animation, Context, IntoElement, Render, Window, div, prelude::*, px};
+use gpui::{
+    Animation, Context, IntoElement, Render, Window, div, hsla, linear_color_stop, linear_gradient,
+    prelude::*, px,
+};
+use gpui_kit::component::ActiveTheme;
 use std::time::Duration;
-use tethr::theme;
+use tethr::adapters::LinkKind;
 
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = theme::palette();
+        let th = cx.theme().colors;
 
         let dialog_open = self.open_menu == Some(crate::prefs::MenuId::ClearHistory)
             || self.confirm_discard
@@ -47,21 +52,17 @@ impl Render for Desktop {
         }
 
         let maximized = w.is_maximized();
-        let viewport_h: f32 = w.viewport_size().height.into();
-        let tall = viewport_h >= 850.;
 
         let has_offer = self.link.running().is_some_and(|a| !a.offers.is_empty());
         let current = self.link.current_peer().cloned();
-        let peer = current.as_ref().map_or("", |p| p.name.as_str());
-        let showing_offer = has_offer && self.page == Page::Receive;
+        let showing_offer = has_offer && self.page == Page::Inbox;
 
         let (titlebar, nav_rail, content) = {
             let v = View {
                 d: self,
                 cx,
-                p,
+                th,
                 inert: dialog_open,
-                tall,
             };
 
             let offer_banner = (!showing_offer)
@@ -82,51 +83,46 @@ impl Render for Desktop {
                         .flex()
                         .flex_col()
                         .items_center()
-                        .px(px(24.))
-                        .py(px(18.))
+                        .px(px(28.))
+                        .py(px(24.))
                         .child(v.inbox(offer).w_full().max_w(px(820.)).pb(px(24.))),
                     &v.d.content_scroll,
-                    p.text_faint,
+                    th.muted_foreground.opacity(0.75),
                 )
                 .flex_1()
                 .into_any_element()
             } else if v.d.page == Page::Settings {
                 v.settings().into_any_element()
             } else {
-                let page_el = match v.d.page {
-                    Page::Home => v.home(),
-                    Page::Devices => v.devices(),
-                    Page::Settings => unreachable!(),
-                    Page::History => v.history(),
-                    Page::Transfers => v.transfers(),
-                    Page::Adapter => v.adapters(),
-                    Page::Ready => v.ready(
-                        peer,
-                        &current
-                            .as_ref()
-                            .map(|p| p.addr.ip().to_string())
-                            .unwrap_or_default(),
-                    ),
-                    Page::Receive => v.receive(peer),
-                    Page::Send => v.send_review(peer),
-                    Page::Speed => v.speed_test(current.as_ref()),
+                let centered = v.d.direct.is_open();
+                let page_el = if centered {
+                    v.wifi_direct()
+                } else {
+                    match v.d.page {
+                        Page::Wifi => v.connection_page(LinkKind::Wifi),
+                        Page::Ethernet => v.connection_page(LinkKind::Ethernet),
+                        Page::Usb => v.connection_page(LinkKind::Usb),
+                        // Inbox without a pending offer falls back to the
+                        // recommended connection screen.
+                        Page::Inbox => v.connection_page(
+                            v.d.recommended_connection_page()
+                                .kind()
+                                .unwrap_or(LinkKind::Wifi),
+                        ),
+                        Page::Settings => unreachable!(),
+                        Page::Transfers => v.transfers(),
+                        Page::History => v.history(),
+                        Page::Speed => v.speed_test(current.as_ref()),
+                    }
                 };
-                // Flow pages are vertically centered in the panel. Home
-                // joins them at the spacious tier (and always for its
-                // Wi-Fi Direct picker); at compact heights it anchors to
-                // the top like Settings so nothing clips below the fold.
-                // At the tall tier a notice reserves a slot inside the
-                // centered block (see home.rs), so it never re-centers.
-                let centered = matches!(v.d.page, Page::Devices | Page::Ready | Page::Receive)
-                    || (v.d.page == Page::Home && (tall || v.d.direct.is_open()));
-                let mut inner = col().w_full().max_w(px(820.)).gap(px(14.));
+                let mut inner = col().w_full().h_full().max_w(px(820.)).gap(px(18.));
                 if centered {
                     inner = inner.flex_1().child(
                         col()
                             .flex_1()
                             .items_center()
                             .justify_center()
-                            .pb(px(18.))
+                            .pb(px(24.))
                             .child(page_el),
                     );
                 } else {
@@ -138,11 +134,11 @@ impl Render for Desktop {
                         .flex()
                         .flex_col()
                         .items_center()
-                        .px(px(24.))
-                        .py(px(18.))
+                        .px(px(28.))
+                        .py(px(24.))
                         .child(inner),
                     &v.d.content_scroll,
-                    p.text_faint,
+                    th.muted_foreground.opacity(0.75),
                 )
                 .flex_1()
                 .into_any_element()
@@ -173,7 +169,7 @@ impl Render for Desktop {
                 .when(!v.d.message.is_empty(), |s| s.child(v.message_banner()))
                 .child(animated_body);
 
-            let content = div()
+            let mut content = div()
                 .debug_selector(|| "main-panel".into())
                 .relative()
                 .min_h_0()
@@ -182,10 +178,28 @@ impl Render for Desktop {
                 .mt(px(1.))
                 .mr(px(8.))
                 .mb(px(8.))
-                .rounded(px(10.))
+                .rounded(px(16.))
                 .overflow_hidden()
-                .bg(p.bg_base)
+                .border_1()
+                .border_color(th.border)
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(th.muted.opacity(0.32), 0.),
+                    linear_color_stop(th.background, 0.42),
+                ))
                 .child(foreground);
+
+            if let Some(kind) = v.d.connection_help
+                && !v.d.direct.is_open()
+            {
+                content = content.child(
+                    div()
+                        .absolute()
+                        .right(px(18.))
+                        .bottom(px(18.))
+                        .child(v.connection_notice(kind)),
+                );
+            }
 
             let nav_rail = div()
                 .debug_selector(|| "nav-rail".into())
@@ -206,9 +220,8 @@ impl Render for Desktop {
             let dv = View {
                 d: self,
                 cx,
-                p,
+                th,
                 inert: false,
-                tall,
             };
             if dv.d.open_menu == Some(crate::prefs::MenuId::ClearHistory) {
                 Some(dv.clear_history_dialog())
@@ -222,7 +235,6 @@ impl Render for Desktop {
             }
         };
 
-        let on_submit = cx.listener(input::handle_submit);
         let on_key_down = cx.listener(input::handle_key_down);
         let on_drop = cx.listener(input::handle_drop);
 
@@ -241,7 +253,7 @@ impl Render for Desktop {
                     .absolute()
                     .inset_0()
                     .occlude()
-                    .bg(p.scrim)
+                    .bg(hsla(0., 0., 0., 0.65))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -256,11 +268,10 @@ impl Render for Desktop {
             .size_full()
             .flex()
             .flex_col()
-            .bg(p.bg_deep)
-            .text_color(p.text_base)
-            .font_family("Inter")
+            .bg(th.sidebar)
+            .text_color(th.foreground)
+            .font_family(cx.theme().font_family.clone())
             .text_size(px(13.))
-            .on_action(on_submit)
             .on_key_down(on_key_down)
             .on_drop(on_drop)
             .child(titlebar)

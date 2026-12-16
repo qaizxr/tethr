@@ -8,10 +8,11 @@ use crate::{
     prefs::{HistoryFilter, JobKind, MenuId},
 };
 use gpui::{Div, SharedString, div, prelude::*, px};
+use gpui_kit::component::input::Input;
 
 impl View<'_, '_> {
     pub fn history(&self) -> Div {
-        let mut list = col().w_full().gap(px(16.));
+        let mut page = col().w_full().gap(px(16.));
         let mut header = row()
             .flex_wrap()
             .justify_between()
@@ -23,14 +24,22 @@ impl View<'_, '_> {
                     .gap(px(8.))
                     .child(
                         div()
-                            .w(px(220.))
+                            .w(px(210.))
                             .debug_selector(|| "history-search".into())
-                            .child(self.d.history_search.clone()),
+                            .child(
+                                Input::new(&self.d.history_search)
+                                    .prefix(crate::art::glyph(
+                                        crate::art::MAGNIFYING_GLASS,
+                                        14.,
+                                        self.th.muted_foreground,
+                                    ))
+                                    .cleanable(true),
+                            ),
                     )
                     .child(
                         self.button(
                             "clear-history",
-                            "Clear history…",
+                            "Clear…",
                             None,
                             Action::Menu(MenuId::ClearHistory),
                             false,
@@ -39,12 +48,13 @@ impl View<'_, '_> {
                     ),
             );
         }
-        list = list.child(header);
+        page = page.child(header);
+
         if self.d.prefs.history.is_empty() {
-            return list.child(self.empty_state(
+            return page.child(self.empty_state(
                 HISTORY,
-                "No history",
-                "File transfers and network test results will appear here.",
+                "No history yet",
+                "Past transfers and speed tests will show up here.",
             ));
         }
 
@@ -52,7 +62,7 @@ impl View<'_, '_> {
             .d
             .history_search
             .read(self.cx)
-            .text()
+            .value()
             .trim()
             .to_lowercase();
         let records: Vec<_> = self
@@ -65,7 +75,7 @@ impl View<'_, '_> {
             .filter(|(_, r)| r.matches_search(&query))
             .collect();
 
-        list = list.child(
+        page = page.child(
             self.page_tabs(
                 "history-filters",
                 HistoryFilter::ALL.map(|(filter, name)| {
@@ -81,15 +91,15 @@ impl View<'_, '_> {
         );
 
         if records.is_empty() {
-            return list.child(
+            return page.child(
                 self.empty_state(
                     MAGNIFYING_GLASS,
-                    "No matching activity",
-                    "Try another search or change the filter.",
+                    "No matching transfers",
+                    "Try another search or switch the filter.",
                 )
                 .child(self.button(
                     "reset-history",
-                    "Show all activity",
+                    "Show all",
                     None,
                     Action::ResetHistory,
                     false,
@@ -97,41 +107,18 @@ impl View<'_, '_> {
             );
         }
 
-        let total: u64 = records
-            .iter()
-            .filter(|(_, r)| r.kind != JobKind::SpeedTest)
-            .map(|(_, r)| r.bytes)
-            .sum();
-        let done = records.iter().filter(|(_, r)| r.is_complete()).count();
-        list = list.child(
-            self.num_sub(format!(
-                "{} {} · {} completed · {} in files",
-                records.len(),
-                if records.len() == 1 {
-                    "entry"
-                } else {
-                    "entries"
-                },
-                done,
-                bytes(total)
-            ))
-            .debug_selector(|| "history-summary".into()),
-        );
-
         const MAX_VISIBLE_HISTORY: usize = 50;
         let matching_count = records.len();
         let mut entries = self.panel();
         for (n, (i, r)) in records.into_iter().take(MAX_VISIBLE_HISTORY).enumerate() {
             if n > 0 {
-                entries = entries.child(self.divider());
+                entries = entries.child(self.inset_divider(18.));
             }
             let complete = r.is_complete();
             let detail = if r.kind == JobKind::SpeedTest {
-                if r.link.is_empty() {
-                    "Network benchmark".to_owned()
-                } else {
-                    format!("Network benchmark · {}", r.link)
-                }
+                // The row title already says "Speed test"; repeating it
+                // here (or leaving a dangling separator) reads as a bug.
+                r.link.clone()
             } else if r.paths.len() > 1 {
                 format!("{} items · {}", r.paths.len(), r.file)
             } else if !r.file.is_empty() {
@@ -153,7 +140,7 @@ impl View<'_, '_> {
                 .gap(px(6.))
                 .items_end()
                 .child(self.status_pill(complete))
-                .child(self.xsmall(ago(r.when), self.p.text_faint));
+                .child(self.xsmall(ago(r.when), self.th.muted_foreground));
             if let Some(path) = &r.destination {
                 let folder_selector = format!("folder-{i}");
                 right = right.child(
@@ -173,7 +160,7 @@ impl View<'_, '_> {
                 right = right.child(
                     self.link(
                         SharedString::from(retry_key),
-                        "Review & retry",
+                        "Send again",
                         Some(UPLOAD),
                         Action::Retry(i),
                     )
@@ -182,35 +169,47 @@ impl View<'_, '_> {
                 );
             }
 
-            let mut middle = col().gap(px(3.)).flex_1().min_w_0().child(
-                self.label(format!("{} · {}", r.kind.label(), r.peer))
-                    .truncate(),
-            );
+            // Peer is empty for speed tests; don't leave a dangling "·".
+            let title = if r.peer.is_empty() {
+                r.kind.label().to_owned()
+            } else {
+                format!("{} · {}", r.kind.label(), r.peer)
+            };
+            let mut middle = col()
+                .gap(px(3.))
+                .flex_1()
+                .min_w_0()
+                .child(self.label(title).truncate());
             if !detail.is_empty() {
                 middle = middle.child(self.sub(detail).truncate());
             }
             middle = middle.child(self.num_sub(stats.join(" · ")).truncate());
-            if !complete {
-                middle = middle.child(self.xsmall(r.status.clone(), self.p.warning.fg));
+            // The status pill already says "Interrupted"; repeating it as
+            // a third text line is redundant. Other failure statuses
+            // carry information the pill doesn't, so keep those.
+            if !complete && r.status != "Interrupted" {
+                middle = middle.child(self.xsmall(r.status.clone(), self.th.warning));
             }
             entries = entries.child(
                 row()
                     .w_full()
-                    .px(px(16.))
-                    .py(px(12.))
-                    .gap(px(12.))
+                    .px(px(18.))
+                    .py(px(14.))
+                    .gap(px(14.))
+                    .hover(move |s| s.bg(self.th.accent.opacity(0.55)))
                     .child(self.symbol(transfer_icon(r.kind)))
                     .child(middle)
                     .child(right),
             );
         }
         if matching_count > MAX_VISIBLE_HISTORY {
-            entries = entries.child(self.divider()).child(
+            entries = entries.child(self.inset_divider(18.)).child(
                 row().px(px(16.)).py(px(10.)).child(self.sub(format!(
-                    "Showing {MAX_VISIBLE_HISTORY} of {matching_count} matching entries · Use search or filters to narrow results"
+                    "Showing {MAX_VISIBLE_HISTORY} of {matching_count} matching transfers · Use search to narrow results"
                 ))),
             );
         }
-        list.child(entries)
+        page.child(entries)
+            .debug_selector(|| "history-summary".into())
     }
 }

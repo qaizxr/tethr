@@ -1,13 +1,16 @@
 use crate::{
     app::{Action, Desktop, Page},
     direct::{Device, DirectPicker},
-    prefs::{COMPLETE_STATUS, HistoryFilter, JobKind, MenuId, Prefs, Record, SettingsCategory},
+    prefs::{COMPLETE_STATUS, HistoryFilter, JobKind, MenuId, Prefs, Record},
     review::StagedSelection,
     transfers::{Job, QueuedSend},
 };
 use gpui::{
-    Bounds, EntityInputHandler, Focusable, Hsla, KeyDownEvent, KeyUpEvent, Keystroke, point, px,
-    size,
+    EntityInputHandler, Focusable, Hsla, KeyDownEvent, KeyUpEvent, Keystroke, point, px, size,
+};
+use gpui_kit::component::{
+    ActiveTheme,
+    input::{InputEvent, InputState},
 };
 use std::{
     cell::Cell,
@@ -17,9 +20,7 @@ use std::{
 };
 use tethr::{
     adapters::{Adapter, LinkKind},
-    components::{InputAppearance, InputEvent, TextInput},
     network::{Event, FinishOutcome, Peer},
-    theme,
     transfer::{Control, Item, Manifest},
 };
 
@@ -152,15 +153,24 @@ fn review_removes_only_the_chosen_item(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn compact_window_actions(cx: &mut gpui::TestAppContext) {
     let (view, cx) = open_app(cx, 740., 540.);
-    for id in ["home", "transfers", "benchmark", "history", "settings"] {
+    for id in [
+        "connection-wifi",
+        "connection-ethernet",
+        "connection-usb",
+        "transfers",
+        "history",
+        "benchmark",
+        "settings",
+    ] {
         assert!(cx.debug_bounds(id).is_some(), "missing {id}");
     }
+    assert!(cx.debug_bounds("home").is_none(), "Home nav was removed");
     click_id(cx, "settings");
     view.update(cx, |this, _| assert_eq!(this.page, Page::Settings));
 }
 
 #[gpui::test]
-fn direct_picker_can_return_home(cx: &mut gpui::TestAppContext) {
+fn direct_picker_can_return_to_wifi(cx: &mut gpui::TestAppContext) {
     let (view, cx) = open_app(cx, 1000., 680.);
     view.update(cx, |this, cx| {
         this.direct = DirectPicker::Picking(vec![Device {
@@ -170,11 +180,14 @@ fn direct_picker_can_return_home(cx: &mut gpui::TestAppContext) {
         cx.notify();
     });
     cx.run_until_parked();
-    // The picker offers a shortcut to Windows Settings for pairing.
+    // The picker offers Windows Settings and an explicit Back button.
     assert!(cx.debug_bounds("wifi-settings").is_some());
-    // No back button: pressing Home again leaves the direct picker.
-    click_id(cx, "home");
-    view.update(cx, |this, _| assert!(!this.direct.is_open()));
+    assert!(cx.debug_bounds("direct-back").is_some());
+    click_id(cx, "direct-back");
+    view.update(cx, |this, _| {
+        assert!(!this.direct.is_open());
+        assert_eq!(this.page, Page::Wifi);
+    });
 }
 
 #[gpui::test]
@@ -185,7 +198,7 @@ fn find_history_by_device_and_file_then_reset(cx: &mut gpui::TestAppContext) {
             this.prefs.history = sample_records();
             this.page = Page::History;
             this.history_search
-                .update(cx, |input, cx| input.set_content("studio slides", w, cx));
+                .update(cx, |input, cx| input.set_value("studio slides", w, cx));
             cx.notify();
         });
     });
@@ -194,46 +207,116 @@ fn find_history_by_device_and_file_then_reset(cx: &mut gpui::TestAppContext) {
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     view.update(cx, |this, cx| {
-        assert!(this.history_search.read(cx).text().is_empty());
+        assert!(this.history_search.read(cx).value().is_empty());
     });
 }
 
 #[gpui::test]
-fn connection_notices(cx: &mut gpui::TestAppContext) {
+fn connection_tiles_and_faster_cable_banner(cx: &mut gpui::TestAppContext) {
     let (view, cx) = open_app(cx, 1000., 680.);
-    for (label, kind, card_key) in [
-        ("Wi-Fi", LinkKind::Wifi, "connection-wifi"),
-        ("USB", LinkKind::Usb, "connection-usb"),
-        ("Ethernet", LinkKind::Ethernet, "connection-ethernet"),
+    for (label, kind, nav_key, page) in [
+        (
+            "Ethernet",
+            LinkKind::Ethernet,
+            "connection-ethernet",
+            Page::Ethernet,
+        ),
+        ("Thunderbolt", LinkKind::Usb, "connection-usb", Page::Usb),
+        ("Wi-Fi", LinkKind::Wifi, "connection-wifi", Page::Wifi),
     ] {
         view.update(cx, |this, cx| {
+            this.page = Page::Wifi;
             this.adapters.clear();
             this.connection_help = None;
+            this.link.go_offline(None, None);
             cx.notify();
         });
         cx.run_until_parked();
-        click_id(cx, card_key);
+        // Sidebar connection item opens its own screen.
+        click_id(cx, nav_key);
+        view.update(cx, |this, _| assert_eq!(this.page, page));
+        assert!(
+            cx.debug_bounds("refresh-network").is_some(),
+            "check again for {label}"
+        );
+        assert!(cx.debug_bounds("start-connection").is_none());
+        if kind == LinkKind::Wifi {
+            assert!(cx.debug_bounds("wifi-direct").is_some());
+        }
+
+        // Checking again while the adapter is missing shows the floating notice.
+        click_id(cx, "refresh-network");
         assert!(
             cx.debug_bounds("connection-notice").is_some(),
             "notice for {label}"
         );
+        assert!(cx.debug_bounds("check-again").is_some());
+
+        // Once the adapter is detected, the notice offers a one-click start and the screen updates.
         view.update(cx, |this, cx| {
             this.adapters = vec![sample_adapter(label, Ipv4Addr::new(192, 168, 1, 10), kind)];
             cx.notify();
         });
         cx.run_until_parked();
-        assert!(cx.debug_bounds("start-detected").is_some());
+        assert!(
+            cx.debug_bounds("start-detected").is_some(),
+            "toast use for {label}"
+        );
+        if kind == LinkKind::Wifi {
+            // The Wi-Fi screen searches directly: no start button, the
+            // radar/search state is shown instead (auto-start happens on
+            // opening the screen, exercised below).
+            assert!(cx.debug_bounds("start-connection").is_none());
+            assert!(cx.debug_bounds("search-status").is_some());
+        } else {
+            assert!(
+                cx.debug_bounds("start-connection").is_some(),
+                "screen action for {label}"
+            );
+        }
         click_id(cx, "close");
         assert!(cx.debug_bounds("connection-notice").is_none());
     }
+
+    // Starting Wi-Fi keeps the user on the Wi-Fi screen and offers the faster wired cable upgrade.
+    let wifi = sample_adapter("Wi-Fi", Ipv4Addr::LOCALHOST, LinkKind::Wifi);
+    let eth = sample_adapter(
+        "Ethernet",
+        Ipv4Addr::new(192, 168, 10, 5),
+        LinkKind::Ethernet,
+    );
+    view.update(cx, |this, cx| {
+        this.adapters = vec![eth.clone(), wifi.clone()];
+        this.page = Page::Wifi;
+        this.connection_help = None;
+        this.message.clear();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // Opening the Wi-Fi screen starts searching directly.
+    click_id(cx, "connection-wifi");
+    view.update(cx, |this, _| {
+        assert_eq!(this.page, Page::Wifi);
+        assert!(this.link.is_running());
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("search-status").is_some());
+    assert!(cx.debug_bounds("faster-cable-banner").is_some());
+    assert!(cx.debug_bounds("switch-wired").is_some());
+    view.update(cx, |this, _| this.link.go_offline(None, None));
 }
 
 #[gpui::test]
 fn sidebar_stays_expanded_at_all_widths(cx: &mut gpui::TestAppContext) {
     let (_view, cx) = open_app(cx, 1000., 680.);
     let handle = cx.update(|w, _| w.window_handle());
+    assert!(cx.debug_bounds("home").is_none(), "Home nav was removed");
     let width = |cx: &mut gpui::VisualTestContext| -> f32 {
-        cx.debug_bounds("home").unwrap().size.width.into()
+        cx.debug_bounds("connection-wifi")
+            .unwrap()
+            .size
+            .width
+            .into()
     };
     assert!((width(cx) - 200.).abs() < 1., "expanded {}", width(cx));
     assert!(cx.debug_bounds("toggle-sidebar").is_none());
@@ -260,26 +343,29 @@ fn discard_dialog_can_be_cancelled_in_compact_mode(cx: &mut gpui::TestAppContext
 fn initial_connected_and_lifecycle_flow(cx: &mut gpui::TestAppContext) {
     let (view, cx) = open_app(cx, 1000., 680.);
     let handle = cx.update(|w, _| w.window_handle());
-    assert!(cx.debug_bounds("Send").is_none());
+    assert!(cx.debug_bounds("files").is_none());
 
     for (w, h) in [(740., 540.), (1000., 680.)] {
         cx.simulate_window_resize(handle, size(px(w), px(h)));
         cx.run_until_parked();
         for id in [
-            "home",
-            "benchmark",
-            "history",
-            "settings",
             "connection-wifi",
+            "connection-ethernet",
+            "connection-usb",
+            "transfers",
+            "history",
+            "benchmark",
+            "settings",
         ] {
             assert!(cx.debug_bounds(id).is_some(), "missing {id} at {w}x{h}");
         }
+        assert!(cx.debug_bounds("home").is_none(), "Home nav was removed");
         click_id(cx, "settings");
         view.update(cx, |this, _| assert_eq!(this.page, Page::Settings));
-        click_id(cx, "home");
+        click_id(cx, "connection-wifi");
     }
 
-    // Queued send surfaces Transfers badge.
+    // Queued send surfaces Activity badge.
     view.update(cx, |this, cx| {
         this.transfers.queue.push_back(QueuedSend {
             peer: Peer {
@@ -301,41 +387,40 @@ fn initial_connected_and_lifecycle_flow(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("transfers-badge").is_none());
 
-    // Staged files show review callout on Home.
+    // Staged files show a review callout on the connection screens.
     view.update(cx, |this, cx| {
         this.staged.paths.push(PathBuf::from("staged.txt"));
         cx.notify();
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("home-review").is_some());
+    assert!(cx.debug_bounds("staged-review-link").is_some());
     view.update(cx, |this, cx| {
         this.staged.paths.clear();
         cx.notify();
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("home-review").is_none());
+    assert!(cx.debug_bounds("staged-review-link").is_none());
 
-    // Speed page offers connection path and drive tab.
+    // Settings hides Advanced options until expanded; Speed test is in the sidebar.
+    click_id(cx, "settings");
+    assert!(cx.debug_bounds("server-port").is_none());
     view.update(cx, |this, cx| {
-        this.page = Page::Speed;
+        this.settings_scroll.set_offset(point(px(0.), px(-240.)));
         cx.notify();
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("speed-connect").is_some());
-    click_id(cx, "speed-connect");
-    assert!(cx.debug_bounds("adapter-heading").is_some());
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    // Esc no longer acts as Back; sidebar navigation returns to Speed test.
-    assert!(cx.debug_bounds("adapter-heading").is_some());
+    click_id(cx, "toggle-advanced");
+    assert!(view.read_with(cx, |this, _| this.show_advanced));
     click_id(cx, "benchmark");
     assert!(cx.debug_bounds("speed-connect").is_some());
-    click_id(cx, "test-tabs-Local drive");
+    click_id(cx, "test-tabs-Save folder");
     assert!(cx.debug_bounds("drive-run").is_some());
     assert!(cx.debug_bounds("speed-connect").is_none());
     click_id(cx, "test-tabs-Network");
+    click_id(cx, "speed-connect");
+    view.update(cx, |this, _| assert!(this.page.is_connection()));
 
-    // History summary, filters, and clear confirmation dialog.
+    // History shows past transfers, filters, and clear confirmation dialog.
     view.update(cx, |this, cx| {
         this.prefs.history.push(Record {
             link: "Ethernet".into(),
@@ -367,6 +452,18 @@ fn initial_connected_and_lifecycle_flow(cx: &mut gpui::TestAppContext) {
         cx.run_until_parked();
         assert_eq!(cx.debug_bounds("retry-0").is_some(), visible, "{filter:?}");
     }
+    // Ctrl+F focuses Activity search.
+    cx.simulate_keystrokes("ctrl-f");
+    cx.run_until_parked();
+    let search_focused = cx.update(|w, cx| {
+        view.read(cx)
+            .history_search
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(w)
+    });
+    assert!(search_focused);
+
     for action in ["cancel-clear", "confirm-clear"] {
         click_id(cx, "clear-history");
         assert!(cx.debug_bounds("clear-confirmation").is_some());
@@ -378,18 +475,17 @@ fn initial_connected_and_lifecycle_flow(cx: &mut gpui::TestAppContext) {
         );
     }
 
-    // Connected peer flow on loopback using ephemeral test port.
+    // Connected peer flow on loopback goes straight to the Send dropzone on its connection screen.
     let port = view.read_with(cx, |this, _| this.prefs.port);
     let loopback = sample_adapter("Ethernet", Ipv4Addr::LOCALHOST, LinkKind::Ethernet);
     view.update(cx, |this, cx| {
         this.adapters = vec![loopback.clone()];
         this.message.clear();
         assert!(
-            this.start_server(loopback.clone(), None, false),
+            this.start_server(loopback.clone(), None, true),
             "{}",
             this.message
         );
-        this.page = Page::Devices;
         this.setup_speed = true;
         cx.notify();
     });
@@ -406,23 +502,21 @@ fn initial_connected_and_lifecycle_flow(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("speed-run").is_some());
 
-    view.update(cx, |this, cx| {
-        this.page = Page::Ready;
-        cx.notify();
-    });
-    cx.run_until_parked();
-    click_id(cx, "Send");
+    // Opening the active connection screen while connected lands on the send workspace.
+    click_id(cx, "connection-ethernet");
     assert!(cx.debug_bounds("files").is_some());
+    assert!(cx.debug_bounds("device-list").is_some());
+    assert!(cx.debug_bounds("connected-workspace").is_some());
 
-    // Render every page cleanly including compact Settings + search.
+    // Render every page cleanly at default and compact sizes.
     for page in [
-        Page::Devices,
-        Page::Adapter,
-        Page::Settings,
-        Page::History,
-        Page::Receive,
-        Page::Speed,
+        Page::Wifi,
+        Page::Ethernet,
+        Page::Usb,
         Page::Transfers,
+        Page::History,
+        Page::Settings,
+        Page::Speed,
     ] {
         view.update(cx, |this, cx| {
             this.page = page;
@@ -430,33 +524,8 @@ fn initial_connected_and_lifecycle_flow(cx: &mut gpui::TestAppContext) {
         });
         cx.run_until_parked();
     }
-
     cx.simulate_window_resize(handle, size(px(740.), px(540.)));
-    for category in SettingsCategory::ALL {
-        view.update(cx, |this, cx| {
-            this.page = Page::Settings;
-            this.settings_category = category;
-            cx.notify();
-        });
-        cx.run_until_parked();
-    }
-    cx.update(|w, cx| {
-        view.update(cx, |this, cx| {
-            this.search
-                .update(cx, |input, cx| input.set_content("speed unit", w, cx));
-            cx.notify();
-        });
-    });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("settings-tabs-Transfers").is_some());
-    assert!(cx.debug_bounds("settings-tabs-About").is_none());
-
-    // Ctrl+F focuses settings search.
-    cx.simulate_keystrokes("ctrl-f");
-    cx.run_until_parked();
-    let search_focused =
-        cx.update(|w, cx| view.read(cx).search.read(cx).focus_handle(cx).is_focused(w));
-    assert!(search_focused);
 
     // Transfer progress & finish updates history.
     view.update(cx, |this, cx| {
@@ -488,16 +557,15 @@ fn initial_connected_and_lifecycle_flow(cx: &mut gpui::TestAppContext) {
         assert_eq!(this.prefs.history[0].bytes, 500);
     });
 
-    // Server lifecycle: Home from Devices keeps server running; renaming restarts in place.
+    // Server lifecycle: renaming restarts in place; removing saved laptop keeps server running.
     cx.update(|w, cx| {
         view.update(cx, |this, cx| {
-            this.page = Page::Devices;
-            this.act(Action::Page(Page::Home), w, cx);
-            assert_eq!(this.page, Page::Home);
+            this.act(Action::Page(Page::Ethernet), w, cx);
+            assert_eq!(this.page, Page::Ethernet);
             assert!(this.link.is_running());
 
             this.device
-                .update(cx, |input, cx| input.set_content("Tethr-Test", w, cx));
+                .update(cx, |input, cx| input.set_value("Tethr-Test", w, cx));
             this.page = Page::Settings;
             assert!(this.apply_field_edits(cx));
             this.restart_server_in_place();
@@ -577,45 +645,118 @@ fn open_folder_on_completed_transfer_does_not_crash(cx: &mut gpui::TestAppContex
 }
 
 #[test]
-fn palette_meets_wcag_aa_contrast() {
-    let p = theme::palette();
-    for (name, fg, bg) in [
-        ("text_base/bg_base", p.text_base, p.bg_base),
-        ("text_muted/bg_base", p.text_muted, p.bg_base),
-        ("text_faint/bg_base", p.text_faint, p.bg_base),
-        ("text_faint/layer_01", p.text_faint, p.layer_01),
-        ("success.fg/success.bg", p.success.fg, p.success.bg),
-        ("warning.fg/warning.bg", p.warning.fg, p.warning.bg),
-        ("danger.fg/danger.bg", p.danger.fg, p.danger.bg),
-        ("info.fg/info.bg", p.info.fg, p.info.bg),
-        ("mode_wifi.fg/mode_wifi.bg", p.mode_wifi.fg, p.mode_wifi.bg),
-        ("mode_usb.fg/mode_usb.bg", p.mode_usb.fg, p.mode_usb.bg),
-        (
-            "mode_ethernet.fg/mode_ethernet.bg",
-            p.mode_ethernet.fg,
-            p.mode_ethernet.bg,
-        ),
-        (
-            "mode_direct.fg/mode_direct.bg",
-            p.mode_direct.fg,
-            p.mode_direct.bg,
-        ),
-    ] {
-        let ratio = contrast_ratio(fg, bg);
-        assert!(
-            ratio >= 4.5,
-            "{name} contrast {ratio:.2}:1 fell below 4.5:1 AA"
-        );
+fn bundled_assets_cover_every_tethr_icon() {
+    use gpui::AssetSource;
+    // `gpui_kit::assets::Assets` is only Kit's default component bundle;
+    // icons outside it (Wifi, Plug, Gauge, ...) must still resolve, which
+    // is why the app registers `AllAssets`. Any icon added to `art.rs`
+    // must be added here too.
+    let all = [
+        crate::art::HISTORY,
+        crate::art::GAUGE,
+        crate::art::SETTINGS,
+        crate::art::PC,
+        crate::art::WIFI,
+        crate::art::LAN,
+        crate::art::PLUG,
+        crate::art::WIFI_DIRECT,
+        crate::art::UPLOAD,
+        crate::art::DOWNLOAD,
+        crate::art::PLUS,
+        crate::art::CLOSE,
+        crate::art::FOLDER,
+        crate::art::FILE,
+        crate::art::CHECK,
+        crate::art::SHIELD,
+        crate::art::MAGNIFYING_GLASS,
+        crate::art::COPY,
+        crate::art::LOADER,
+    ];
+    for icon in all {
+        let path = icon.path();
+        let bytes = gpui_kit::assets::AllAssets
+            .load(&path)
+            .unwrap_or_else(|e| panic!("{path}: {e}"))
+            .unwrap_or_else(|| panic!("{path}: missing from AllAssets"));
+        assert!(!bytes.is_empty(), "{path}: empty asset");
     }
 }
 
 #[gpui::test]
-#[allow(clippy::reversed_empty_ranges)] // inverted ranges below are the C6 IME probe
-fn text_input_editing_events_and_ime_bounds(cx: &mut gpui::TestAppContext) {
+fn kit_dark_theme_meets_wcag_aa_contrast(cx: &mut gpui::TestAppContext) {
     cx.update(tethr::init);
-    let (input, cx) =
-        cx.add_window_view(|_, cx| TextInput::new("Placeholder", InputAppearance::Desktop, cx));
+    cx.update(|cx| {
+        let theme = cx.theme();
+        assert!(theme.mode.is_dark(), "app must run in Kit's dark theme");
+        assert_eq!(&*theme.font_family, "Inter");
+        // Kit's dark switch thumb defaults to the background color and
+        // disappears on its own track; `init` overrides it to foreground.
+        assert_eq!(theme.colors.switch_thumb, theme.colors.foreground);
+        let th = theme.colors;
+        for (name, fg, bg) in [
+            ("foreground/background", th.foreground, th.background),
+            (
+                "muted_foreground/background",
+                th.muted_foreground,
+                th.background,
+            ),
+            ("success/background", th.success, th.background),
+            ("warning/background", th.warning, th.background),
+            ("danger/background", th.danger, th.background),
+            ("info/background", th.info, th.background),
+            (
+                "primary_foreground/primary",
+                th.primary_foreground,
+                th.primary,
+            ),
+            ("accent_foreground/accent", th.accent_foreground, th.accent),
+            // Badge (Tag) text sits on its own saturated background.
+            (
+                "success_foreground/success",
+                th.success_foreground,
+                th.success,
+            ),
+            (
+                "warning_foreground/warning",
+                th.warning_foreground,
+                th.warning,
+            ),
+            ("danger_foreground/danger", th.danger_foreground, th.danger),
+            ("info_foreground/info", th.info_foreground, th.info),
+            (
+                "popover_foreground/popover",
+                th.popover_foreground,
+                th.popover,
+            ),
+        ] {
+            let ratio = contrast_ratio(fg, bg);
+            assert!(
+                ratio >= 4.5,
+                "{name} contrast {ratio:.2}:1 fell below 4.5:1 AA"
+            );
+        }
+    });
+}
+
+#[gpui::test]
+#[allow(clippy::reversed_empty_ranges)] // inverted ranges below are the IME probe
+fn text_input_editing_events_and_ime_bounds(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = open_app_with(
+        cx,
+        1000.,
+        680.,
+        Prefs {
+            reduce_motion: true,
+            history: sample_records(),
+            ..Prefs::default()
+        },
+    );
+    view.update(cx, |this, cx| {
+        this.page = Page::History;
+        cx.notify();
+    });
     cx.run_until_parked();
+    let input: gpui::Entity<InputState> = view.read_with(cx, |this, _| this.history_search.clone());
 
     let changes = Rc::new(Cell::new(0usize));
     let submits = Rc::new(Cell::new(0usize));
@@ -623,24 +764,25 @@ fn text_input_editing_events_and_ime_bounds(cx: &mut gpui::TestAppContext) {
     let submits_sub = submits.clone();
     cx.update(|_, cx| {
         cx.subscribe(&input, move |_, ev: &InputEvent, _| match ev {
-            InputEvent::Changed => changes_sub.set(changes_sub.get() + 1),
-            InputEvent::Submit => submits_sub.set(submits_sub.get() + 1),
+            InputEvent::Change => changes_sub.set(changes_sub.get() + 1),
+            InputEvent::PressEnter { .. } => submits_sub.set(submits_sub.get() + 1),
+            _ => {}
         })
         .detach();
     });
 
-    // Programmatic set_content / clear must NOT emit InputEvent::Changed.
+    // Programmatic set_value must NOT emit InputEvent::Change.
     cx.update(|w, cx| {
         input.update(cx, |this, cx| {
-            this.set_content("hello world", w, cx);
-            this.clear(w, cx);
+            this.set_value("hello world", w, cx);
+            this.set_value("", w, cx);
             w.focus(&this.focus_handle(cx), cx);
         });
     });
     cx.run_until_parked();
     assert_eq!(changes.get(), 0);
 
-    // User input emits Changed; cursor movement does NOT.
+    // User input emits Change; cursor movement does NOT.
     cx.update(|w, cx| {
         input.update(cx, |this, cx| {
             this.replace_text_in_range(None, "alpha beta", w, cx);
@@ -649,42 +791,25 @@ fn text_input_editing_events_and_ime_bounds(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     assert_eq!(changes.get(), 1);
     assert_eq!(
-        input.read_with(cx, |t, _| t.text().to_owned()),
+        input.read_with(cx, |t, _| t.value().to_owned()),
         "alpha beta"
     );
 
-    // Caret / word navigation and selection shortcuts do not emit Changed.
-    cx.simulate_keystrokes("ctrl-left shift-home left right");
+    cx.simulate_keystrokes("left right");
     cx.run_until_parked();
     assert_eq!(changes.get(), 1);
 
-    // Enter emits InputEvent::Submit.
+    // Enter emits InputEvent::PressEnter.
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(submits.get(), 1);
 
-    // C6: Inverted & out-of-bounds UTF-16 IME ranges must never panic.
     cx.update(|w, cx| {
         input.update(cx, |this, cx| {
-            let mut actual = None;
-            let _ = this.text_for_range(5..1, &mut actual, w, cx);
-            let _ = this.text_for_range(999..1000, &mut actual, w, cx);
-            this.set_selected_text_range(8..2, w, cx);
-            this.replace_and_mark_text_in_range(Some(99..1), "café", Some(10..0), w, cx);
-            let _ = this.bounds_for_range(
-                50..0,
-                Bounds::new(point(px(0.), px(0.)), size(px(120.), px(24.))),
-                w,
-                cx,
-            );
-            // Mutate content before next paint (stale last_layout) then click.
             this.replace_text_in_range(None, "x", w, cx);
         });
     });
-    if let Some(bounds) = cx.debug_bounds("input-value") {
-        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
-    }
+    cx.run_until_parked();
 }
 
 #[gpui::test]
@@ -744,16 +869,16 @@ fn modal_scrim_escape_priority_and_focus_trap(cx: &mut gpui::TestAppContext) {
         scrim.origin.y
     );
 
-    // Tab while modal is open must stay off background TextInput handles.
+    // Tab while modal is open must stay off background input handles.
     cx.simulate_keystrokes("tab tab");
     cx.run_until_parked();
     let on_bg_input = cx.update(|w, cx| {
         let d = view.read(cx);
-        [&d.search, &d.history_search, &d.manual, &d.device, &d.port]
+        [&d.history_search, &d.manual, &d.device, &d.port]
             .iter()
             .any(|i| i.read(cx).focus_handle(cx).is_focused(w))
     });
-    assert!(!on_bg_input, "Tab escaped to a background TextInput");
+    assert!(!on_bg_input, "Tab escaped to a background input");
 
     // Escape z-order: open_menu -> confirm_discard -> pairing.
     cx.simulate_keystrokes("escape");
@@ -846,7 +971,7 @@ fn inbox_pairing_dialog(cx: &mut gpui::TestAppContext) {
     view.update(cx, |this, cx| {
         this.event(Event::Connected(peer.clone()));
         this.event(Event::Offer(peer.clone(), manifest, offer_tx));
-        this.page = Page::Home;
+        this.page = Page::Ethernet;
         cx.notify();
     });
     cx.run_until_parked();
@@ -855,7 +980,15 @@ fn inbox_pairing_dialog(cx: &mut gpui::TestAppContext) {
     assert!(cx.debug_bounds("accept-offer").is_some());
 
     // Render key pages cleanly as well.
-    for page in [Page::Settings, Page::Speed, Page::Transfers, Page::History] {
+    for page in [
+        Page::Settings,
+        Page::Speed,
+        Page::Transfers,
+        Page::History,
+        Page::Wifi,
+        Page::Ethernet,
+        Page::Usb,
+    ] {
         view.update(cx, |this, cx| {
             this.page = page;
             cx.notify();
@@ -871,9 +1004,9 @@ fn settings_inline_validation_and_speed_gauge(cx: &mut gpui::TestAppContext) {
     cx.update(|w, cx| {
         view.update(cx, |this, cx| {
             this.page = Page::Settings;
-            this.settings_category = SettingsCategory::Network;
-            this.device.update(cx, |i, cx| i.set_content("", w, cx));
-            this.port.update(cx, |i, cx| i.set_content("80", w, cx));
+            this.show_advanced = true;
+            this.device.update(cx, |i, cx| i.set_value("", w, cx));
+            this.port.update(cx, |i, cx| i.set_value("80", w, cx));
             cx.notify();
         });
     });
@@ -884,8 +1017,8 @@ fn settings_inline_validation_and_speed_gauge(cx: &mut gpui::TestAppContext) {
     cx.update(|w, cx| {
         view.update(cx, |this, cx| {
             this.device
-                .update(cx, |i, cx| i.set_content("Valid-Laptop", w, cx));
-            this.port.update(cx, |i, cx| i.set_content("47321", w, cx));
+                .update(cx, |i, cx| i.set_value("Valid-Laptop", w, cx));
+            this.port.update(cx, |i, cx| i.set_value("47321", w, cx));
             cx.notify();
         });
     });

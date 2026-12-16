@@ -54,7 +54,7 @@ impl Desktop {
                 self.clear_message();
                 self.direct.close();
                 if peer.session_only {
-                    self.set_info("Temporary pairing. Confirm the code again when reconnecting.");
+                    self.set_info("Temporary session — you’ll confirm the code again next time.");
                 } else {
                     self.prefs
                         .trusted
@@ -70,19 +70,21 @@ impl Desktop {
                     false
                 };
                 self.save();
-                if first_peer && matches!(self.page, Page::Home | Page::Adapter | Page::Devices) {
+                if first_peer && self.page.is_connection() {
                     if let Some(active) = self.link.running_mut() {
                         active.selected_peer = 0;
                     }
-                    let from_speed = self.setup_speed && self.page == Page::Devices;
+                    let from_speed = self.setup_speed;
                     self.setup_speed = false;
-                    self.page = if from_speed {
-                        Page::Speed
-                    } else if self.staged.is_empty() {
-                        Page::Ready
+                    self.browsing_devices = false;
+                    self.connection_help = None;
+                    self.review_staged_offline = false;
+                    self.network_details = false;
+                    if from_speed {
+                        self.page = Page::Speed;
                     } else {
-                        Page::Send
-                    };
+                        self.page = self.active_connection_page();
+                    }
                 }
             }
             Event::Lost(peer) => {
@@ -103,8 +105,11 @@ impl Desktop {
                     "{} disconnected. Waiting for reconnection.",
                     peer.name
                 ));
-                if became_empty && matches!(self.page, Page::Ready | Page::Send | Page::Receive) {
-                    self.page = Page::Devices;
+                if became_empty {
+                    self.browsing_devices = false;
+                    if self.page == Page::Inbox {
+                        self.page = self.active_connection_page();
+                    }
                 }
                 self.maybe_flush_pending_restart();
             }
@@ -167,11 +172,9 @@ impl Desktop {
                 }
                 if stale_dir {
                     self.set_info(
-                        "Save location changed during comparison. Review the new destination before accepting.",
+                        "Save folder changed while checking files. Review the new folder before accepting.",
                     );
-                } else if matched_in_place
-                    && self.message == "Comparing local and incoming checksums…"
-                {
+                } else if matched_in_place && self.message == "Checking for matching files…" {
                     self.clear_message();
                 }
             }
@@ -194,7 +197,14 @@ impl Desktop {
                         overrides: HashMap::new(),
                     });
                 } else if let Some(active) = self.link.running_mut() {
-                    self.shell.notify("A laptop is offering a transfer.");
+                    self.shell.notify("A laptop wants to send you files.");
+                    let dir = &self.prefs.dir;
+                    let has_conflict = manifest
+                        .items
+                        .iter()
+                        .take(200)
+                        .any(|item| !item.dir && dir.join(&item.path).exists());
+                    self.inbox_options_open = has_conflict;
                     active.offers.push_back(Offer {
                         peer,
                         manifest,
@@ -205,7 +215,7 @@ impl Desktop {
                         compared: None,
                         compared_dir: None,
                     });
-                    self.page = Page::Receive;
+                    self.page = Page::Inbox;
                 }
             }
             Event::Started {
@@ -230,7 +240,7 @@ impl Desktop {
                     j.current = if sending {
                         "Waiting for acceptance…"
                     } else {
-                        "Preparing destination…"
+                        "Getting ready…"
                     }
                     .into();
                 }

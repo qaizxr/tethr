@@ -10,7 +10,7 @@ Tethr is a local transfer application for Windows x64. Both laptops run the same
 
 1. Run Tethr.exe on both computers. The ZIP contains only Tethr.exe; run it directly or copy it anywhere (for example into `%LOCALAPPDATA%\Programs\Tethr` and create a shortcut) if you want it installed per-user.
 2. Connect the laptops with Ethernet. For a direct USB-C connection, use computers and a cable that support USB4 or compatible Thunderbolt networking. Windows must expose an IPv4 network adapter. A USB-C charging cable alone is insufficient. A pair of USB-to-Ethernet adapters is another option.
-3. Choose the same connection tile on both computers. Selecting an available tile starts the server. Use Wi-Fi only on a trusted network. If Windows asks for firewall access, allow Tethr on that network.
+3. In the sidebar, open the same connection screen on both computers — **Wi-Fi**, **Ethernet**, or **Thunderbolt**. The Wi-Fi screen starts searching as soon as you open it; on the other screens choose **Find the other laptop**. Use Wi-Fi only on a trusted network. If Windows asks for firewall access, allow Tethr on that network.
 4. Select a nearby laptop. If discovery takes too long, choose **Connect using IP** on one laptop and enter the address and port displayed on the other laptop’s search screen. Both devices need to be on the same subnet. Automatic discovery uses the same port on both laptops, by default TCP and UDP 47321.
 5. Compare the six digits on both screens in person. Decline if the codes differ. After pairing, choose **Send files**, add files or folders, review the list and choose **Start transfer**.
 6. On the receiving laptop, review the offer and destination, choose a conflict policy and click **Accept**. **Receive files** shows the save location while you wait. The default policy keeps both copies. Compare calculates BLAKE3 hashes for conflicts and shows relative modification times. Use the individual choice buttons to override the shared policy.
@@ -20,7 +20,7 @@ Use Ctrl + , for Settings, Ctrl + H for History and Ctrl + T for Transfers. Sett
 
 ## Wi-Fi Direct
 
-On compatible Windows PCs, pair the devices in Windows first. Choose **Wi-Fi Direct** on the home screen and select the paired PC. Tethr waits for Windows to supply the direct link's IPv4 adapter, then starts the usual discovery and code comparison. If the other PC already has the direct adapter active, it can also select that adapter. If no device appears or Windows does not provide IPv4, use a shared Wi-Fi network or Ethernet. Stopping Tethr's server releases its direct session.
+On compatible Windows PCs, pair the devices in Windows first. Open the **Wi-Fi** screen, choose **Wi-Fi Direct**, and select the paired PC. Tethr waits for Windows to supply the direct link's IPv4 adapter, then starts the usual discovery and code comparison. If the other PC already has the direct adapter active, it can also select that adapter. If no device appears or Windows does not provide IPv4, use a shared Wi-Fi network or Ethernet. Stopping Tethr's server releases its direct session.
 
 ## Recovery and privacy
 

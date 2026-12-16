@@ -1,25 +1,5 @@
 use crate::app::{Action, Desktop, Page};
 use gpui::{Context, ExternalPaths, Focusable, KeyDownEvent, Window};
-use tethr::components::InputSubmit;
-
-pub fn handle_submit(
-    this: &mut Desktop,
-    _: &InputSubmit,
-    w: &mut Window,
-    cx: &mut Context<Desktop>,
-) {
-    if this.manual.read(cx).focus_handle(cx).is_focused(w) {
-        this.act(Action::Manual, w, cx);
-    } else if this.device.read(cx).focus_handle(cx).is_focused(w)
-        || this.port.read(cx).focus_handle(cx).is_focused(w)
-    {
-        this.edits = None;
-        if this.apply_field_edits(cx) {
-            this.restart_server_in_place();
-        }
-        cx.notify();
-    }
-}
 
 pub fn handle_key_down(
     this: &mut Desktop,
@@ -36,23 +16,15 @@ pub fn handle_key_down(
     if cmd_or_ctrl && !blocking {
         match e.keystroke.key.as_str() {
             "f" => {
-                let field = match this.page {
-                    Page::History if !this.prefs.history.is_empty() => &this.history_search,
-                    Page::Settings => &this.search,
-                    _ => return,
-                };
-                this.content_scroll.set_offset(Default::default());
-                this.settings_scroll.set_offset(Default::default());
-                w.focus(&field.read(cx).focus_handle(cx), cx);
-                cx.notify();
+                if this.page == Page::History && !this.prefs.history.is_empty() {
+                    this.content_scroll.set_offset(Default::default());
+                    w.focus(&this.history_search.read(cx).focus_handle(cx), cx);
+                    cx.notify();
+                }
                 return;
             }
             "," => {
                 this.act(Action::Page(Page::Settings), w, cx);
-                return;
-            }
-            "1" => {
-                this.act(Action::Page(Page::Home), w, cx);
                 return;
             }
             "2" | "t" => {
@@ -84,15 +56,10 @@ pub fn handle_key_down(
             if dialog_open {
                 // Prevent Tab focus from landing on background TextInput controls behind a modal.
                 for _ in 0..6 {
-                    let on_bg_input = [
-                        &this.search,
-                        &this.history_search,
-                        &this.manual,
-                        &this.device,
-                        &this.port,
-                    ]
-                    .iter()
-                    .any(|input| input.read(cx).focus_handle(cx).is_focused(w));
+                    let on_bg_input =
+                        [&this.history_search, &this.manual, &this.device, &this.port]
+                            .iter()
+                            .any(|input| input.read(cx).focus_handle(cx).is_focused(w));
                     if !on_bg_input {
                         break;
                     }
@@ -111,16 +78,15 @@ pub fn handle_key_down(
                 this.act(Action::Pair(false), w, cx);
             } else if this.direct.is_open() {
                 this.act(Action::CancelDirect, w, cx);
-            } else if this.page == Page::History && !this.history_search.read(cx).text().is_empty()
+            } else if this.page == Page::History && !this.history_search.read(cx).value().is_empty()
             {
                 this.act(Action::ClearSearch, w, cx);
             } else if this.connection_help.is_some() || !this.message.is_empty() {
                 this.act(Action::Dismiss, w, cx);
-            } else if this.page == Page::Devices && this.network_details {
+            } else if this.network_details && this.page.is_connection() {
                 this.act(Action::ToggleNetwork, w, cx);
-            } else if this.page == Page::Settings && !this.search.read(cx).text().is_empty() {
-                this.search.update(cx, |input, cx| input.clear(w, cx));
-                cx.notify();
+            } else if this.page.is_connection() && this.browsing_devices {
+                this.act(Action::ToggleDevices, w, cx);
             }
         }
         _ => {}

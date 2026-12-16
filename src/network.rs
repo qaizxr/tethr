@@ -541,7 +541,7 @@ impl Server {
         let s = state.clone();
         runtime.spawn(async move {
             if let Err(e) = s.clone().listen().await {
-                s.emit(Event::Failure(format!("Could not start server: {e}")))
+                s.emit(Event::Failure(format!("Could not start connection: {e}")))
             }
         });
         Ok(Self {
@@ -725,7 +725,7 @@ impl State {
         tokio::spawn(async move {
             if let Err(e) = s.discover().await {
                 s.emit(Event::Warning(format!(
-                    "Discovery unavailable. Connect by IP. {e}"
+                    "Automatic search is unavailable. Connect by address instead. {e}"
                 )))
             }
         });
@@ -811,7 +811,7 @@ impl State {
     async fn dial(&self, addr: SocketAddrV4, kind: Kind) -> Result<(Wire, String)> {
         ensure!(
             self.adapter.contains(*addr.ip()),
-            "Use an address on the selected network"
+            "That address isn’t on your current network."
         );
         timeout(Duration::from_secs(10), async {
             let socket = TcpSocket::new_v4()?;
@@ -822,7 +822,9 @@ impl State {
             Ok((wire, id))
         })
         .await
-        .context("Timed out. Check the cable, port and Windows Firewall.")?
+        .context(
+            "Could not reach the other laptop. Check the cable, Wi-Fi, and Windows Firewall.",
+        )?
     }
 
     async fn open(&self, peer: &Peer, kind: Kind) -> Result<Stream> {

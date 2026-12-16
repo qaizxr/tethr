@@ -8,7 +8,7 @@ The [original logo board](../assets/brand/reference.svg) defines the artwork, co
 
 Use the [primary icon](../assets/brand/icon-primary.svg) for Windows, the tray, notifications and the app’s connection illustration. The [reversed](../assets/brand/icon-reversed.svg) and [white](../assets/brand/icon-light.svg) tiles are alternate treatments.
 
-On a 512 × 512 canvas, the tile has a corner radius of 114. The solid dot is centered at (153, 359) with radius 50. The upper ring is centered at (345, 167) with outer radius 64 and inner radius 28. The diagonal stroke is 36 units wide. Keep the opening clear at small sizes. The board shows 96, 64, 40 and 28 px examples.
+On a 512 × 512 canvas, the tile has a corner radius of 114. The symbol is a bold rounded tether-arrow rising from lower left to upper right. The diagonal shaft is 56 units wide and runs from (146, 366) to (358, 154). The arrowhead runs from (204, 154) to (358, 154) to (358, 308), with rounded caps and joins. Keep the opening clear at small sizes. The board shows 96, 64, 40 and 28 px examples.
 
 ## Logo and wordmark
 
@@ -27,8 +27,8 @@ Scale each horizontal logo as one unit. Both exports have a transparent 4:1 canv
 | Ink | `#0D0D0B` | 13, 13, 11 | Primary symbol, light background lettering and reversed tile |
 | Paper | `#F6F6F1` | 246, 246, 241 | Lettering on dark backgrounds |
 
-The board uses white for the light logo example and alternate tile. Rune’s OpenCode theme supplies the interface colors, typography and control states.
+The board uses white for the light logo example and alternate tile. GPUI Kit’s Default Dark theme supplies the interface colors, typography and control states; the lime and ink above are brand-only (app icon, lockups).
 
 ## Regenerating Windows assets
 
-The SVG files in [assets/brand](../assets/brand) are the editable masters. The ring uses a transparent center so it works over any surface. After editing the vectors, run `./assets/build-icon.ps1` from the project root. It runs the [Rust exporter](../examples/build_brand.rs) to generate the PNG logos, the 256 px shell icon and the 11 Windows icon sizes from 16 through 256 px. Rebuild the application to embed them.
+The SVG files in [assets/brand](../assets/brand) are the editable masters. The mark is a single ink or lime arrow, so it works over any surface. After editing the vectors, run `./assets/build-icon.ps1` from the project root. It runs the [Rust exporter](../examples/build_brand.rs) to generate the PNG logos, the 256 px shell icon and the 11 Windows icon sizes from 16 through 256 px. Rebuild the application to embed them.

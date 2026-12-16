@@ -1,27 +1,25 @@
 use crate::{
     app::{Action, Desktop},
-    art::{CHECK, CHEVRON_RIGHT, DOWNLOAD, FILE, FOLDER, GAUGE, Icon, LOADER, UPLOAD, glyph},
+    art::{CHECK, DOWNLOAD, FILE, FOLDER, GAUGE, Icon, LOADER, UPLOAD, glyph, glyph_inherited},
 };
 use gpui::{
     Animation, AnimationExt as _, AnyElement, AnyView, App, Context, Div, ElementId, FontWeight,
-    Hsla, SharedString, Stateful, Transformation, Window, div, prelude::*, px,
+    Hsla, SharedString, Stateful, Window, div, linear_color_stop, linear_gradient, prelude::*, px,
 };
-use std::time::Duration;
-use tethr::{
-    components::controls::{
-        self, BadgeVariant, ButtonVariant, CalloutTone, bar_chart, divider, tooltip_bubble,
-    },
-    network::Peer,
-    theme::{self, MONO_FONT, Palette},
+use gpui_kit::component::{
+    ActiveTheme, Sizable, Size, ThemeColor,
+    alert::Alert,
+    button::{Button, ButtonVariants, Toggle, ToggleGroup},
+    spinner::Spinner,
+    tag::Tag,
 };
+use tethr::network::Peer;
 
 pub struct View<'a, 'b> {
     pub d: &'a Desktop,
     pub cx: &'a mut Context<'b, Desktop>,
-    pub p: Palette,
+    pub th: ThemeColor,
     pub inert: bool,
-    /// Spacious size tier (viewport height ≥ 850px): larger hero cards/art.
-    pub tall: bool,
 }
 
 pub fn col() -> Div {
@@ -44,7 +42,18 @@ struct TooltipView(SharedString);
 
 impl gpui::Render for TooltipView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        tooltip_bubble(self.0.clone(), theme::current(cx))
+        let th = cx.theme().colors;
+        div()
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(7.))
+            .bg(th.popover)
+            .border_1()
+            .border_color(th.border)
+            .text_size(px(11.))
+            .line_height(px(14.))
+            .text_color(th.popover_foreground)
+            .child(self.0.clone())
     }
 }
 
@@ -55,6 +64,22 @@ pub fn txt(s: impl Into<SharedString>, size_px: f32, weight: f32, line: f32, col
         .font_weight(FontWeight(weight))
         .text_color(color)
         .child(s.into())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BadgeTone {
+    Neutral,
+    Accent,
+    Success,
+    Warning,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ButtonKind {
+    Primary,
+    Neutral,
+    Danger,
+    Ghost,
 }
 
 impl View<'_, '_> {
@@ -73,7 +98,7 @@ impl View<'_, '_> {
     }
 
     pub fn click(&self, id: impl Into<ElementId>, action: Action) -> Stateful<Div> {
-        let p = self.p;
+        let ring = self.th.ring;
         div()
             .id(id)
             .flex()
@@ -82,47 +107,47 @@ impl View<'_, '_> {
             .cursor_pointer()
             .focusable()
             .tab_stop(!self.inert)
-            .focus_visible(move |s| s.border_1().border_color(p.border_focus))
+            .focus_visible(move |s| s.border_1().border_color(ring))
             .on_click(self.cx.listener(move |this, _, w, cx| {
                 this.act(action.clone(), w, cx);
             }))
     }
 
     pub fn page_title(&self, s: impl Into<SharedString>) -> Div {
-        txt(s, 18., 530., 24., self.p.text_base)
+        txt(s, 24., 620., 32., self.th.foreground)
     }
 
     pub fn title(&self, s: impl Into<SharedString>) -> Div {
-        txt(s, 14., 500., 21., self.p.text_base)
+        txt(s, 15., 580., 22., self.th.foreground)
     }
 
     pub fn label(&self, s: impl Into<SharedString>) -> Div {
-        txt(s, 13., 530., 20., self.p.text_base)
+        txt(s, 13.5, 550., 20., self.th.foreground)
     }
 
     pub fn sub(&self, s: impl Into<SharedString>) -> Div {
-        txt(s, 13., 440., 20., self.p.text_muted)
+        txt(s, 13., 440., 20., self.th.muted_foreground)
     }
 
     pub fn xsmall(&self, s: impl Into<SharedString>, color: Hsla) -> Div {
-        txt(s, 12., 400., 18., color)
+        txt(s, 12., 450., 18., color)
     }
 
     pub fn metric(&self, s: impl Into<SharedString>) -> Div {
-        txt(s, 16., 560., 20., self.p.text_base)
+        txt(s, 18., 620., 24., self.th.foreground)
     }
 
     pub fn num_sub(&self, s: impl Into<SharedString>) -> Div {
-        txt(s, 13., 440., 20., self.p.text_muted)
+        txt(s, 13., 450., 20., self.th.muted_foreground)
     }
 
     pub fn mono_addr(&self, s: impl Into<SharedString>) -> Div {
         div()
-            .font_family(MONO_FONT)
+            .font_family(self.cx.theme().mono_font_family.clone())
             .text_size(px(13.))
             .line_height(px(18.))
             .font_weight(FontWeight(500.))
-            .text_color(self.p.text_base)
+            .text_color(self.th.foreground)
             .whitespace_nowrap()
             .flex_shrink_0()
             .child(s.into())
@@ -137,7 +162,7 @@ impl View<'_, '_> {
         let path = path.into();
         let tip = path.clone();
         let el = if subtle {
-            self.xsmall(path, self.p.text_muted)
+            self.xsmall(path, self.th.muted_foreground)
         } else {
             self.label(path)
         };
@@ -145,63 +170,71 @@ impl View<'_, '_> {
     }
 
     pub fn panel(&self) -> Div {
-        col().bg(self.p.layer_01).rounded(px(8.))
+        // `muted` is neutral-800; at low alpha over the near-black content
+        // gradient the card fill and border nearly vanished into the
+        // background. Keep enough alpha for cards to read as a layer.
+        col()
+            .bg(self.th.muted.opacity(0.55))
+            .border_1()
+            .border_color(self.th.border)
+            .rounded(px(12.))
     }
 
     pub fn card(&self) -> Div {
-        self.panel().p(px(16.)).gap(px(12.))
+        self.panel().p(px(18.)).gap(px(14.))
     }
 
     pub fn prompt_card(&self, icon: Icon, title: &'static str) -> Div {
         self.card()
             .items_center()
             .py(px(44.))
-            .child(glyph(icon, 32., self.p.icon_muted))
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(self.th.muted.opacity(0.35), 0.),
+                linear_color_stop(self.th.background, 1.),
+            ))
+            .child(self.symbol(icon))
             .child(self.label(title).text_center())
     }
 
     pub fn symbol(&self, icon: Icon) -> Div {
         div()
-            .size(px(36.))
+            .size(px(38.))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
-            .bg(self.p.layer_02)
-            .rounded(px(6.))
-            .child(glyph(icon, 18., self.p.icon_base))
+            .bg(self.th.muted.opacity(0.55))
+            .rounded(px(10.))
+            .child(glyph(icon, 18., self.th.foreground))
     }
 
     pub fn divider(&self) -> Div {
-        divider(self.p)
+        div()
+            .w_full()
+            .h(px(1.))
+            .flex_shrink_0()
+            .bg(self.th.border.opacity(0.55))
     }
 
-    pub fn warning(&self, message: impl Into<SharedString>) -> Div {
-        controls::callout(
-            CalloutTone::Warning,
-            false,
-            None,
-            None,
-            Some(message.into()),
-            None,
-            None,
-            self.p,
-        )
+    /// Divider inset by `inset` on both sides, for rows that carry their
+    /// own horizontal padding: a full-bleed divider in an unpadded card
+    /// runs into the card border at a hard right angle.
+    pub fn inset_divider(&self, inset: f32) -> Div {
+        div().px(px(inset)).child(self.divider())
     }
 
-    pub fn loader(&self, id: impl Into<ElementId>, size_px: f32) -> AnyElement {
-        let spinner = glyph(LOADER, size_px, self.p.icon_muted);
+    pub fn warning(&self, id: impl Into<ElementId>, message: impl Into<SharedString>) -> Div {
+        div().child(Alert::warning(id, message.into()))
+    }
+
+    pub fn loader(&self, _id: impl Into<ElementId>, size_px: f32) -> AnyElement {
         if self.d.prefs.reduce_motion {
-            spinner.into_any_element()
+            glyph(LOADER, size_px, self.th.muted_foreground).into_any_element()
         } else {
-            spinner
-                .with_animation(
-                    id,
-                    Animation::new(Duration::from_millis(900)).repeat(),
-                    |el, delta| {
-                        el.with_transformation(Transformation::rotate(gpui::percentage(delta)))
-                    },
-                )
+            Spinner::new()
+                .with_size(Size::Size(px(size_px)))
+                .color(self.th.muted_foreground)
                 .into_any_element()
         }
     }
@@ -214,49 +247,7 @@ impl View<'_, '_> {
     }
 
     pub fn section(&self, name: impl Into<SharedString>) -> Div {
-        txt(name, 12., 500., 18., self.p.text_muted)
-    }
-
-    pub fn action_card(
-        &self,
-        id: &'static str,
-        icon: Icon,
-        title: &'static str,
-        description: impl Into<SharedString>,
-        status: Option<AnyElement>,
-        action: Action,
-    ) -> Stateful<Div> {
-        let p = self.p;
-        let header = row()
-            .w_full()
-            .gap(px(10.))
-            .child(glyph(icon, 22., p.icon_base))
-            .child(self.label(title).flex_1().min_w_0().truncate())
-            .children(status)
-            .child(glyph(CHEVRON_RIGHT, 16., p.icon_muted));
-
-        div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .p(px(20.))
-            .gap(px(12.))
-            .bg(p.layer_01)
-            .rounded(px(8.))
-            .cursor_pointer()
-            .focusable()
-            .tab_stop(!self.inert)
-            .focus_visible(move |s| s.border_1().border_color(p.border_focus))
-            .hover(move |s| s.bg(p.layer_02))
-            .active(move |s| s.bg(p.pressed))
-            .on_click(self.cx.listener(move |this, _, w, cx| {
-                this.act(action.clone(), w, cx);
-            }))
-            .child(header)
-            .child(self.sub(description).w_full())
+        txt(name, 12., 580., 18., self.th.muted_foreground)
     }
 
     pub fn button(
@@ -273,9 +264,9 @@ impl View<'_, '_> {
             icon,
             action,
             if primary {
-                ButtonVariant::Contrast
+                ButtonKind::Primary
             } else {
-                ButtonVariant::Neutral
+                ButtonKind::Neutral
             },
         )
     }
@@ -287,7 +278,7 @@ impl View<'_, '_> {
         icon: Option<Icon>,
         action: Action,
     ) -> Stateful<Div> {
-        self.button_styled(id, label, icon, action, ButtonVariant::Danger)
+        self.button_styled(id, label, icon, action, ButtonKind::Danger)
     }
 
     pub fn link(
@@ -297,30 +288,49 @@ impl View<'_, '_> {
         icon: Option<Icon>,
         action: Action,
     ) -> Stateful<Div> {
-        self.button_styled(id, label, icon, action, ButtonVariant::Ghost)
+        self.button_styled(id, label, icon, action, ButtonKind::Ghost)
     }
 
+    /// Kit Button mounted in a transparent layout wrapper. The wrapper owns
+    /// no paint, hitbox or focus of its own: all interaction is the Kit
+    /// Button's, and the wrapper only preserves the ids/selectors callers
+    /// attach for layout and tests.
     fn button_styled(
         &self,
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
         icon: Option<Icon>,
         action: Action,
-        variant: ButtonVariant,
+        kind: ButtonKind,
     ) -> Stateful<Div> {
+        let id: ElementId = id.into();
         let label = label.into();
-        let mut el = controls::button(id, "", variant, self.p)
-            .tab_stop(!self.inert)
+        let mut btn = Button::new(id.clone());
+        btn = match kind {
+            ButtonKind::Primary => btn.primary(),
+            ButtonKind::Neutral => btn.secondary(),
+            ButtonKind::Danger => btn.danger(),
+            // Ghost, not Kit's `link()` variant: underlined text links
+            // read as web links and clash with the app chrome.
+            ButtonKind::Ghost => btn.ghost(),
+        };
+        if let Some(icon) = icon {
+            btn = btn.icon(icon);
+        }
+        if !label.is_empty() {
+            btn = btn.label(label);
+        }
+        let btn = btn
+            .tab_index(if self.inert { -1 } else { 0 })
             .on_click(self.cx.listener(move |this, _, w, cx| {
                 this.act(action.clone(), w, cx);
             }));
-        if let Some(d) = icon {
-            el = el.child(glyph(d, 15., controls::button_foreground(variant, self.p)));
-        }
-        if !label.is_empty() {
-            el = el.child(label);
-        }
-        el
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .child(btn)
     }
 
     pub fn icon_button(
@@ -330,66 +340,90 @@ impl View<'_, '_> {
         action: Action,
         help: impl Into<SharedString>,
     ) -> Stateful<Div> {
-        let help: SharedString = help.into();
-        controls::icon_button(id, self.p)
-            .tab_stop(!self.inert)
-            .tooltip(hint_tooltip(help))
+        let id: ElementId = id.into();
+        let btn = Button::new(id.clone())
+            .ghost()
+            .icon(icon)
+            .tooltip(help.into())
+            .with_size(Size::Small)
+            .tab_index(if self.inert { -1 } else { 0 })
             .on_click(self.cx.listener(move |this, _, w, cx| {
                 this.act(action.clone(), w, cx);
-            }))
-            .child(glyph(icon, 16., self.p.icon_muted))
+            }));
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .child(btn)
     }
 
-    /// OpenCode-style page tabs sitting directly on the page; only the active tab gets a surface.
+    pub fn badge(&self, label: impl Into<SharedString>, tone: BadgeTone) -> Tag {
+        let tag = match tone {
+            BadgeTone::Neutral => Tag::secondary(),
+            BadgeTone::Accent => Tag::primary(),
+            BadgeTone::Success => Tag::success(),
+            BadgeTone::Warning => Tag::warning(),
+        };
+        tag.with_size(Size::Small).child(label.into())
+    }
+
+    /// Page tabs sitting directly on the page; only the active tab gets a
+    /// surface. Painted from Kit theme tokens.
     pub fn page_tabs(
         &self,
         key: &'static str,
         options: impl IntoIterator<Item = (&'static str, Option<Icon>, bool, Action)>,
     ) -> Div {
-        let p = self.p;
+        let th = self.th;
         let mut bar = row().flex_wrap().gap(px(6.));
         for (title, icon, active, action) in options {
             let tab_id = format!("{key}-{title}");
             let selector = tab_id.clone();
-            let ink = if active { p.text_base } else { p.text_muted };
+            let ink = if active {
+                th.foreground
+            } else {
+                th.muted_foreground
+            };
             let mut tab = div()
-                .id(SharedString::from(tab_id.clone()))
+                .id(gpui::SharedString::from(tab_id.clone()))
                 .group(tab_id.clone())
                 .debug_selector(move || selector.clone())
                 .flex()
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
-                .h(px(if icon.is_some() { 28. } else { 26. }))
-                .px(px(10.))
+                .h(px(if icon.is_some() { 30. } else { 28. }))
+                .px(px(12.))
                 .gap(px(6.))
-                .rounded(px(6.))
+                .rounded(px(8.))
                 .cursor_pointer()
                 .focusable()
                 .tab_stop(!self.inert)
-                .focus_visible(move |s| s.border_1().border_color(p.border_focus))
+                .focus_visible(move |s| s.border_1().border_color(th.ring))
                 .text_size(px(13.))
                 .line_height(px(16.))
                 // Constant weight: bolding the active tab shifts layout.
-                .font_weight(FontWeight(440.))
+                .font_weight(FontWeight(460.))
                 .text_color(ink)
                 .whitespace_nowrap()
                 .on_click(self.cx.listener(move |this, _, w, cx| {
                     this.act(action.clone(), w, cx);
                 }));
-            if let Some(d) = icon {
-                let mut g = glyph(d, 15., ink);
-                if !active {
-                    g = g.group_hover(tab_id.clone(), move |s| s.text_color(p.text_base));
-                }
-                tab = tab.child(g);
+            if let Some(icon) = icon {
+                tab = tab.child(
+                    div()
+                        .text_color(ink)
+                        .group_hover(tab_id.clone(), move |s| s.text_color(th.foreground))
+                        .child(glyph_inherited(icon, 15.)),
+                );
             }
             tab = tab.child(title);
             tab = if active {
-                tab.bg(p.layer_03)
+                tab.bg(th.muted.opacity(0.55))
             } else {
-                tab.hover(move |s| s.bg(p.layer_01).text_color(p.text_base))
-                    .active(move |s| s.bg(p.pressed))
+                tab.hover(move |s| s.bg(th.accent.opacity(0.55)).text_color(th.foreground))
+                    .active(move |s| s.bg(th.accent.opacity(0.8)))
             };
             bar = bar.child(tab);
         }
@@ -400,20 +434,26 @@ impl View<'_, '_> {
         &self,
         key: impl Into<SharedString>,
         options: Vec<(String, bool, Action)>,
-        fit: bool,
+        _fit: bool,
     ) -> Div {
         let key: SharedString = key.into();
-        let mut track = controls::segmented_track(fit, self.p);
-        for (i, (label, selected, action)) in options.into_iter().enumerate() {
-            track = track.child(
-                controls::segment_item((key.clone(), i), label, selected, fit, self.p)
-                    .tab_stop(!self.inert)
-                    .on_click(self.cx.listener(move |this, _, w, cx| {
-                        this.act(action.clone(), w, cx);
-                    })),
-            );
-        }
-        track
+        let actions: Vec<Action> = options.iter().map(|o| o.2.clone()).collect();
+        let toggles = options
+            .into_iter()
+            .enumerate()
+            .map(|(i, (label, selected, _))| {
+                Toggle::new((key.clone(), i)).label(label).checked(selected)
+            });
+        let group = ToggleGroup::new(key.clone())
+            .segmented()
+            .single()
+            .children(toggles)
+            .on_click(self.cx.listener(move |this, states: &Vec<bool>, w, cx| {
+                if let Some(i) = states.iter().position(|s| *s) {
+                    this.act(actions[i].clone(), w, cx);
+                }
+            }));
+        div().child(group)
     }
 
     pub fn policy_picker(
@@ -462,28 +502,31 @@ impl View<'_, '_> {
     }
 
     pub fn status_pill(&self, complete: bool) -> Div {
-        if complete {
-            controls::badge("Complete", BadgeVariant::Success, self.p)
+        div().child(if complete {
+            self.badge("Complete", BadgeTone::Success)
         } else {
-            controls::badge("Interrupted", BadgeVariant::Warning, self.p)
-        }
+            self.badge("Interrupted", BadgeTone::Warning)
+        })
     }
 
     pub fn empty_state(&self, icon: Icon, title: &str, description: &str) -> Div {
         col()
             .w_full()
-            .py(px(64.))
+            .py(px(72.))
             .items_center()
             .justify_center()
-            .gap(px(8.))
+            .gap(px(10.))
             .child(
-                self.panel()
-                    .size(px(48.))
+                div()
+                    .size(px(56.))
+                    .rounded(px(16.))
+                    .flex()
                     .items_center()
                     .justify_center()
-                    .child(glyph(icon, 22., self.p.icon_muted)),
+                    .bg(self.th.primary.opacity(0.14))
+                    .child(glyph(icon, 24., self.th.primary)),
             )
-            .child(self.label(title.to_owned()).text_center())
+            .child(self.title(title.to_owned()).text_center())
             .child(self.sub(description.to_owned()).text_center())
     }
 
@@ -504,7 +547,7 @@ impl View<'_, '_> {
                         None => "Checking storage…".into(),
                     })),
             )
-            .child(self.button("browse-dest", "Browse", None, Action::Destination, false))
+            .child(self.button("browse-dest", "Change", None, Action::Destination, false))
     }
 
     fn dialog_frame(
@@ -519,14 +562,16 @@ impl View<'_, '_> {
             .debug_selector(move || id.into())
             .w(px(420.))
             .max_w(px(460.))
-            .p(px(20.))
-            .gap(px(14.))
-            .bg(self.p.layer_01)
-            .rounded(px(10.))
+            .p(px(24.))
+            .gap(px(16.))
+            .bg(self.th.popover)
+            .border_1()
+            .border_color(self.th.border)
+            .rounded(px(16.))
             .child(
                 col()
-                    .gap(px(4.))
-                    .child(txt(title, 15., 560., 22., self.p.text_base))
+                    .gap(px(6.))
+                    .child(txt(title, 17., 620., 24., self.th.foreground))
                     .child(self.sub(description)),
             );
         if let Some(body) = body {
@@ -543,18 +588,18 @@ impl View<'_, '_> {
             }
             digits = digits.child(
                 div()
-                    .size(px(40.))
-                    .h(px(48.))
+                    .w(px(42.))
+                    .h(px(52.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(self.p.layer_02)
-                    .rounded(px(6.))
-                    .font_family(MONO_FONT)
-                    .text_size(px(22.))
-                    .line_height(px(26.))
-                    .font_weight(FontWeight(560.))
-                    .text_color(self.p.text_base)
+                    .bg(self.th.muted.opacity(0.55))
+                    .rounded(px(10.))
+                    .font_family(self.cx.theme().mono_font_family.clone())
+                    .text_size(px(24.))
+                    .line_height(px(28.))
+                    .font_weight(FontWeight(620.))
+                    .text_color(self.th.foreground)
                     .child(digit.to_string()),
             );
         }
@@ -562,7 +607,7 @@ impl View<'_, '_> {
             .justify_end()
             .gap(px(8.))
             .child(
-                self.button("pair-decline", "Decline", None, Action::Pair(false), false)
+                self.button("pair-decline", "Cancel", None, Action::Pair(false), false)
                     .debug_selector(|| "pair-decline".into()),
             )
             .child(
@@ -577,11 +622,8 @@ impl View<'_, '_> {
             );
         self.dialog_frame(
             "pairing-dialog",
-            format!("Pair with {}?", peer.name),
-            format!(
-                "Confirm all six digits match the laptop at {}.",
-                peer.addr.ip()
-            ),
+            format!("Connect to {}?", peer.name),
+            "Check that these six digits match the code on the other laptop.",
             Some(digits.into_any_element()),
             footer,
         )
@@ -601,12 +643,12 @@ impl View<'_, '_> {
                 )
                 .debug_selector(|| "cancel-discard".into()),
             )
-            .child(self.danger_button("confirm-discard", "Discard", None, Action::ConfirmDiscard));
+            .child(self.danger_button("confirm-discard", "Clear", None, Action::ConfirmDiscard));
         self.dialog_frame(
             "discard-dialog",
-            "Discard unfinished transfers?",
+            "Clear leftover files?",
             format!(
-                "Delete Tethr partial files in {}? Incomplete downloads will restart from the beginning.",
+                "Remove unfinished Tethr files in {}? Cancelled transfers will start over if retried.",
                 self.d.prefs.dir.display()
             ),
             None,
@@ -624,25 +666,53 @@ impl View<'_, '_> {
                     .debug_selector(|| "cancel-clear".into()),
             )
             .child(
-                self.danger_button(
-                    "confirm-clear",
-                    "Clear all history",
-                    None,
-                    Action::ClearHistory,
-                )
-                .debug_selector(|| "confirm-clear".into()),
+                self.danger_button("confirm-clear", "Clear history", None, Action::ClearHistory)
+                    .debug_selector(|| "confirm-clear".into()),
             );
         self.dialog_frame(
             "clear-history-dialog",
-            "Clear all history?",
-            "This removes all transfer and speed test records, including filtered entries. Your files and active transfers stay in place.",
+            "Clear past transfers?",
+            "This removes all past transfer records. Your saved files and active transfers stay in place.",
             None,
             footer,
         )
     }
 
     pub fn graph(&self, history: &[f64]) -> Div {
-        bar_chart(history, 84., self.p)
+        let window = &history[history.len().saturating_sub(64)..];
+        let peak = window
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite() && *v > 0.)
+            .fold(1f64, f64::max);
+        let bar_h = 76f32;
+        let mut row_el = div()
+            .flex()
+            .items_end()
+            .h(px(84.))
+            .gap(px(3.))
+            .w_full()
+            .px(px(4.))
+            .py(px(4.))
+            .rounded(px(8.))
+            .bg(self.th.muted.opacity(0.4));
+        for n in (0..window.len().max(24)).rev() {
+            let sample = window.iter().rev().nth(n).copied().unwrap_or(0.);
+            let ratio = if sample.is_finite() && sample > 0. {
+                (sample / peak).clamp(0., 1.)
+            } else {
+                0.
+            };
+            row_el = row_el.child(
+                div()
+                    .flex_1()
+                    .h(px((2. + bar_h * ratio as f32).min(bar_h)))
+                    .rounded(px(2.))
+                    .bg(self.th.chart_1)
+                    .opacity(if ratio > 0. { 0.9 } else { 0.18 }),
+            );
+        }
+        row_el
     }
 }
 

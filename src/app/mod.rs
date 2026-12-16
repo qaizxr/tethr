@@ -4,12 +4,13 @@ mod events;
 use crate::{
     direct::{self, DirectEvent, DirectPicker},
     link::{ActiveServer, LinkState},
-    prefs::{HistoryFilter, MenuId, Prefs, Record, SettingsCategory, SpeedTab, storage},
+    prefs::{HistoryFilter, MenuId, Prefs, Record, SpeedTab, storage},
     review::{self, StagedSelection},
     shell::{self, Integration},
     transfers::{DiskBench, TransferManager},
 };
 use gpui::{Context, Entity, Window, prelude::*};
+use gpui_kit::component::input::{InputEvent, InputState};
 use std::{
     net::SocketAddrV4,
     path::{Path, PathBuf},
@@ -22,11 +23,10 @@ use std::{
 };
 use tethr::{
     adapters::{self, Adapter, LinkKind},
-    components::{InputAppearance, InputEvent, TextInput},
     transfer::{self, Conflict},
 };
 
-const INVALID_FIELD_MSG: &str = "Enter a short device name and a port from 1024 to 65535.";
+const INVALID_FIELD_MSG: &str = "Enter a laptop name and a port from 1024 to 65535.";
 
 fn free_space(dir: &Path) -> Option<u64> {
     dir.ancestors().find_map(|p| fs2::available_space(p).ok())
@@ -46,16 +46,37 @@ impl Drop for DialogGuard {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
-    Home,
-    Devices,
-    Ready,
-    Send,
-    Receive,
-    History,
-    Settings,
-    Speed,
+    Wifi,
+    Ethernet,
+    Usb,
     Transfers,
-    Adapter,
+    History,
+    Speed,
+    Inbox,
+    Settings,
+}
+
+impl Page {
+    pub fn for_kind(kind: LinkKind) -> Self {
+        match kind {
+            LinkKind::Wifi => Self::Wifi,
+            LinkKind::Ethernet => Self::Ethernet,
+            LinkKind::Usb => Self::Usb,
+        }
+    }
+
+    pub fn kind(self) -> Option<LinkKind> {
+        match self {
+            Self::Wifi => Some(LinkKind::Wifi),
+            Self::Ethernet => Some(LinkKind::Ethernet),
+            Self::Usb => Some(LinkKind::Usb),
+            _ => None,
+        }
+    }
+
+    pub fn is_connection(self) -> bool {
+        self.kind().is_some()
+    }
 }
 
 #[derive(Clone)]
@@ -74,8 +95,12 @@ pub enum Action {
     Export,
     Page(Page),
     Start(Adapter),
-    SettingsCategory(SettingsCategory),
     CheckConnection(LinkKind),
+    ToggleDevices,
+    ReviewStaged,
+    ToggleStagedReview,
+    ToggleAdvanced,
+    ToggleInboxOptions,
     SetupSpeed,
     CopyAddress,
     Connect(SocketAddrV4),
@@ -111,7 +136,6 @@ pub enum Action {
     Auto,
     DefaultConflict(Conflict),
     Dismiss,
-    Refresh,
     Reorder(usize),
     RemoveQueued(usize),
     RunQueued(usize),
@@ -141,16 +165,19 @@ pub struct Desktop {
     pub prefs: Prefs,
     pub page: Page,
     pub rendered_route: Option<(Page, bool)>,
-    pub settings_category: SettingsCategory,
     pub open_menu: Option<MenuId>,
     pub content_scroll: gpui::ScrollHandle,
     pub settings_scroll: gpui::ScrollHandle,
-    pub search: Entity<TextInput>,
-    pub history_search: Entity<TextInput>,
-    pub manual: Entity<TextInput>,
-    pub device: Entity<TextInput>,
-    pub port: Entity<TextInput>,
+    pub history_search: Entity<InputState>,
+    pub manual: Entity<InputState>,
+    pub device: Entity<InputState>,
+    pub port: Entity<InputState>,
+    pub browsing_devices: bool,
+    pub connection_help: Option<LinkKind>,
+    pub review_staged_offline: bool,
     pub network_details: bool,
+    pub show_advanced: bool,
+    pub inbox_options_open: bool,
     pub setup_speed: bool,
     pub edits: Option<Instant>,
     pub confirm_discard: bool,
@@ -160,7 +187,6 @@ pub struct Desktop {
     pub adapters: Vec<Adapter>,
     pub message: String,
     pub message_is_error: bool,
-    pub connection_help: Option<LinkKind>,
     pub staged: StagedSelection,
     pub transfers: TransferManager,
     local: mpsc::Receiver<Local>,
@@ -189,65 +215,47 @@ impl Desktop {
             prefs.explorer = crate::prefs::is_explorer_enabled();
         }
         let (tx, local) = mpsc::channel();
-        let make_field = |text: &str,
-                          placeholder: &str,
-                          appearance: InputAppearance,
-                          w: &mut Window,
-                          cx: &mut Context<Self>| {
-            let e = cx.new(|cx| TextInput::new(placeholder, appearance, cx));
-            if !text.is_empty() {
-                e.update(cx, |input, cx| input.set_content(text.to_owned(), w, cx));
-            }
-            e
+        let make_field = |text: &str, placeholder: &str, w: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                InputState::new(w, cx)
+                    .placeholder(placeholder.to_owned())
+                    .default_value(text.to_owned())
+            })
         };
-        let manual = make_field(
-            "",
-            &format!("192.168.1.24:{}", prefs.port),
-            InputAppearance::Desktop,
-            w,
-            cx,
-        );
-        let device = make_field(&prefs.name, "Device name", InputAppearance::Desktop, w, cx);
-        let port = make_field(
-            &prefs.port.to_string(),
-            "47321",
-            InputAppearance::Desktop,
-            w,
-            cx,
-        );
-        let search = make_field("", "Search settings", InputAppearance::Search, w, cx);
-        let history_search = make_field("", "Search history", InputAppearance::Search, w, cx);
+        let manual = make_field("", "192.168.1.24", w, cx);
+        let device = make_field(&prefs.name, "Laptop name", w, cx);
+        let port = make_field(&prefs.port.to_string(), "47321", w, cx);
+        let history_search = make_field("", "Search history", w, cx);
 
         for f in [&device, &port] {
             cx.subscribe(f, |this, _, event: &InputEvent, cx| match event {
-                InputEvent::Changed => {
+                InputEvent::Change => {
                     this.edits = Some(Instant::now());
                     cx.notify();
                 }
-                InputEvent::Submit => {
+                InputEvent::PressEnter { .. } => {
                     this.edits = None;
                     if this.apply_field_edits(cx) {
                         this.restart_server_in_place();
                     }
                     cx.notify();
                 }
+                _ => {}
             })
             .detach();
         }
         cx.subscribe_in(&manual, w, |this, _, event: &InputEvent, w, cx| {
-            if matches!(event, InputEvent::Submit) {
+            if matches!(event, InputEvent::PressEnter { .. }) {
                 this.act(Action::Manual, w, cx);
             }
         })
         .detach();
-        for f in [&search, &history_search] {
-            cx.subscribe(f, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Changed) {
-                    cx.notify();
-                }
-            })
-            .detach();
-        }
+        cx.subscribe(&history_search, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
 
         cx.spawn(async move |this, cx| {
             loop {
@@ -311,18 +319,21 @@ impl Desktop {
             page_focus: cx.focus_handle(),
             shell: shell::Shell::new(w),
             prefs,
-            page: Page::Home,
+            page: Page::Wifi,
             rendered_route: None,
-            settings_category: SettingsCategory::General,
             open_menu: None,
             content_scroll: gpui::ScrollHandle::new(),
             settings_scroll: gpui::ScrollHandle::new(),
-            search,
             history_search,
             manual,
             device,
             port,
+            browsing_devices: false,
+            connection_help: None,
+            review_staged_offline: false,
             network_details: false,
+            show_advanced: false,
+            inbox_options_open: false,
             setup_speed: false,
             edits: None,
             confirm_discard: false,
@@ -332,7 +343,6 @@ impl Desktop {
             adapters: Vec::new(),
             message: String::new(),
             message_is_error: false,
-            connection_help: None,
             staged: StagedSelection::new(cli_paths),
             transfers: TransferManager::new(pending),
             local,
@@ -401,7 +411,7 @@ impl Desktop {
                     || a.pair_attempt.is_some()
                     || !a.pairing.is_empty()
                     || !a.offers.is_empty()
-                    || self.page == Page::Devices
+                    || (self.page.is_connection() && (a.peers.is_empty() || self.browsing_devices))
             });
         if interactive {
             Duration::from_millis(83)
@@ -412,13 +422,40 @@ impl Desktop {
         }
     }
 
-    pub fn home(&self) -> Page {
-        if !self.link.peers().is_empty() {
-            Page::Ready
-        } else if self.link.is_running() {
-            Page::Devices
+    /// If currently on Wi-Fi while a faster wired (Ethernet or USB) link is
+    /// available, returns that wired adapter so the Wi-Fi screen can offer a one-click switch.
+    pub fn faster_wired_adapter(&self) -> Option<&Adapter> {
+        let active = self.link.active_adapter()?;
+        if !active.is_wifi() {
+            return None;
+        }
+        LinkKind::Ethernet
+            .adapter(&self.adapters)
+            .or_else(|| LinkKind::Usb.adapter(&self.adapters))
+    }
+
+    /// Page for the adapter the server is currently using, or Wi-Fi when offline.
+    pub fn active_connection_page(&self) -> Page {
+        self.link
+            .active_adapter()
+            .map_or(Page::Wifi, |a| Page::for_kind(a.kind))
+    }
+
+    /// Page to land on when sending: the active connection if one is running,
+    /// otherwise the best available adapter (Ethernet, then Thunderbolt, then Wi-Fi).
+    pub fn recommended_connection_page(&self) -> Page {
+        if self.link.active_adapter().is_some() {
+            return self.active_connection_page();
+        }
+        LinkKind::best(&self.adapters).map_or(Page::Wifi, |a| Page::for_kind(a.kind))
+    }
+
+    pub fn format_local_address(&self) -> Option<String> {
+        let active = self.link.running()?;
+        if active.port == Prefs::default().port {
+            Some(active.adapter.ip.to_string())
         } else {
-            Page::Home
+            Some(format!("{}:{}", active.adapter.ip, active.port))
         }
     }
 
@@ -432,8 +469,14 @@ impl Desktop {
 
     /// Validate and save Device name / Server port. Returns `true` if either changed.
     pub fn apply_field_edits(&mut self, cx: &Context<Self>) -> bool {
-        let name = self.device.read(cx).text().trim().to_owned();
-        let port = self.port.read(cx).text().trim().parse::<u16>().unwrap_or(0);
+        let name = self.device.read(cx).value().trim().to_owned();
+        let port = self
+            .port
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<u16>()
+            .unwrap_or(0);
         if !crate::prefs::is_valid_device_name(&name) || port < 1024 {
             self.set_error(INVALID_FIELD_MSG);
             return false;
@@ -522,7 +565,8 @@ impl Desktop {
             self.rescan();
         }
         if !self.link.peers().is_empty() && !self.staged.is_empty() {
-            self.page = Page::Send;
+            self.browsing_devices = false;
+            self.page = self.active_connection_page();
         }
     }
 
@@ -564,11 +608,9 @@ impl Desktop {
     }
 
     pub(super) fn escape_connected_page(&mut self) {
-        if matches!(
-            self.page,
-            Page::Devices | Page::Ready | Page::Send | Page::Receive
-        ) {
-            self.page = Page::Home;
+        self.browsing_devices = false;
+        if self.page == Page::Inbox {
+            self.page = self.active_connection_page();
         }
     }
 
@@ -578,6 +620,7 @@ impl Desktop {
         direct_session: Option<direct::Session>,
         navigate: bool,
     ) -> bool {
+        let target = Page::for_kind(adapter.kind);
         if let Some(active) = self.link.running() {
             if active.adapter.matches_endpoint(&adapter)
                 && active.port == self.prefs.port
@@ -585,7 +628,8 @@ impl Desktop {
                 && direct_session.is_none()
             {
                 if navigate {
-                    self.page = self.home();
+                    self.connection_help = None;
+                    self.page = target;
                 }
                 return true;
             }
@@ -610,9 +654,11 @@ impl Desktop {
                     self.set_info(msg);
                 }
                 self.network_details = false;
+                self.connection_help = None;
+                self.browsing_devices = false;
                 self.link = LinkState::Running(Box::new(active));
                 if navigate {
-                    self.page = Page::Devices;
+                    self.page = target;
                 }
                 true
             }
@@ -646,8 +692,8 @@ impl Desktop {
         self.tear_down_server(None, None, false);
         if !self.start_server(adapter, session, false) {
             self.escape_connected_page();
-        } else if matches!(self.page, Page::Ready | Page::Send | Page::Receive) {
-            self.page = Page::Devices;
+        } else if self.page == Page::Inbox {
+            self.page = self.active_connection_page();
         }
     }
 
@@ -667,13 +713,46 @@ impl Desktop {
         let Some(adapter) = self.link.pick_auto_adapter(&self.adapters) else {
             return;
         };
-        if self.start_server(adapter, None, false) && self.message.starts_with("Connection lost.") {
-            self.clear_message();
+        let target = Page::for_kind(adapter.kind);
+        if self.start_server(adapter, None, false) {
+            // Auto-start picks the best wired link; if the user is sitting on a
+            // connection screen, move them to the one that just became active.
+            if self.page.is_connection() {
+                self.page = target;
+            }
+            if self.message.starts_with("Connection lost.") {
+                self.clear_message();
+            }
         }
+    }
+
+    /// Start searching over Wi-Fi when the Wi-Fi screen is shown. Opening
+    /// the screen is the manual choice Wi-Fi always required (background
+    /// auto-start still never picks Wi-Fi); the poll-driven path also
+    /// covers the app launching straight onto the Wi-Fi screen.
+    /// `user_initiated` (sidebar navigation) clears any backoff; the
+    /// background path respects it.
+    pub fn ensure_wifi_searching(&mut self, user_initiated: bool) -> bool {
+        if self.direct.is_open() || self.link.running().is_some() {
+            return false;
+        }
+        if !user_initiated && (cfg!(test) || !self.link.can_auto_start()) {
+            return false;
+        }
+        let Some(adapter) = LinkKind::Wifi.adapter(&self.adapters).cloned() else {
+            return false;
+        };
+        if user_initiated {
+            self.link.clear_backoff();
+        }
+        self.start_server(adapter, None, false)
     }
 
     pub fn poll(&mut self) -> bool {
         let mut dirty = false;
+        if self.page == Page::Wifi && self.ensure_wifi_searching(false) {
+            dirty = true;
+        }
         let forwarded = self.shell.take_incoming_paths();
         if !forwarded.is_empty() {
             self.add_paths(forwarded);
@@ -750,7 +829,7 @@ impl Desktop {
                 }
             }
         }
-        let interval = if self.page == Page::Home { 2 } else { 5 };
+        let interval = if self.page.is_connection() { 2 } else { 5 };
         if self.last_refresh.elapsed().as_secs() >= interval {
             self.refresh();
         }

@@ -1,6 +1,6 @@
 use super::{
     format::{bytes, duration, speed},
-    primitives::{View, col, row, transfer_icon},
+    primitives::{BadgeTone, View, col, row, transfer_icon},
 };
 use crate::{
     app::{Action, Page},
@@ -8,67 +8,55 @@ use crate::{
     prefs::JobKind,
 };
 use gpui::{Div, SharedString, div, prelude::*, px};
-use tethr::components::controls::{self, BadgeVariant};
+use gpui_kit::component::{Sizable, Size, progress::Progress};
 
 impl View<'_, '_> {
-    fn rates(&self, rate: f64) -> Div {
-        row()
-            .gap(px(12.))
-            .child(self.metric(speed(rate, self.d.prefs.gbits)))
-            .child(self.num_sub(speed(rate, !self.d.prefs.gbits)))
+    fn primary_rate(&self, rate: f64) -> Div {
+        self.metric(speed(rate, self.d.prefs.gbits))
     }
 
     pub fn transfers(&self) -> Div {
         if self.d.transfers.jobs.is_empty() && self.d.transfers.queue.is_empty() {
-            let (label, page) = if !self.d.staged.is_empty() {
-                ("Review selected files", Page::Send)
+            let (label, action) = if !self.d.staged.is_empty() {
+                ("Review selected files", Action::ReviewStaged)
             } else if self.d.link.current_peer().is_some() {
-                ("Send files", Page::Send)
+                ("Send files", Action::Page(self.d.active_connection_page()))
             } else {
-                ("Connect a laptop", self.d.home())
+                (
+                    "Connect a laptop",
+                    Action::Page(self.d.recommended_connection_page()),
+                )
             };
             return col()
                 .w_full()
-                .gap(px(18.))
+                .gap(px(16.))
                 .child(self.page_title("Transfers"))
                 .child(
                     self.empty_state(
                         DOWNLOAD,
-                        "No transfers",
+                        "No active transfers",
                         "Track files you send and receive here.",
                     )
                     .child(self.button(
                         "empty-transfers-cta",
                         label,
                         None,
-                        Action::Page(page),
+                        action,
                         true,
                     )),
                 );
         }
 
-        let mut list = col().w_full().gap(px(18.)).child(
-            row()
-                .justify_between()
-                .child(self.page_title("Transfers"))
-                .child(
-                    self.segmented(
-                        "units",
-                        vec![
-                            ("MB/s".into(), !self.d.prefs.gbits, Action::SetUnits(false)),
-                            ("Gbps".into(), self.d.prefs.gbits, Action::SetUnits(true)),
-                        ],
-                        true,
-                    )
-                    .debug_selector(|| "units".into()),
-                ),
-        );
+        let mut list = col()
+            .w_full()
+            .gap(px(16.))
+            .child(self.page_title("Transfers"));
 
-        let mut recent = col().gap(px(14.));
+        let mut recent = col().gap(px(12.));
         let mut has_recent = false;
         let newest = self.d.transfers.jobs.iter().rev();
         let active = newest.clone().filter(|j| j.is_active());
-        for j in active.chain(newest.filter(|j| !j.is_active()).take(30)) {
+        for j in active.chain(newest.filter(|j| !j.is_active()).take(10)) {
             let finishing = j.kind != JobKind::SpeedTest
                 && j.total > 0
                 && j.done >= j.total
@@ -81,7 +69,7 @@ impl View<'_, '_> {
                 (j.done as f32 / j.total.max(1) as f32).clamp(0., 0.99)
             };
             let subtitle = if benchmark {
-                "Network benchmark".to_owned()
+                "Speed test".to_owned()
             } else if j.is_active() {
                 j.current.clone()
             } else {
@@ -95,13 +83,13 @@ impl View<'_, '_> {
             let trailing = if !j.is_active() {
                 self.status_pill(j.is_complete()).into_any_element()
             } else if j.paused() {
-                controls::badge("Paused", BadgeVariant::Warning, self.p).into_any_element()
+                self.badge("Paused", BadgeTone::Warning).into_any_element()
             } else if finishing {
                 row()
                     .gap(px(6.))
                     .flex_shrink_0()
                     .child(self.loader(("job-spin", j.id as usize), 14.))
-                    .child(controls::badge("Verifying…", BadgeVariant::Accent, self.p))
+                    .child(self.badge("Verifying…", BadgeTone::Accent))
                     .into_any_element()
             } else if preparing {
                 self.loader(("job-spin", j.id as usize), 16.)
@@ -111,12 +99,8 @@ impl View<'_, '_> {
                     .whitespace_nowrap()
                     .into_any_element()
             } else {
-                controls::badge(
-                    format!("{:.0}%", frac * 100.),
-                    BadgeVariant::Neutral,
-                    self.p,
-                )
-                .into_any_element()
+                self.badge(format!("{:.0}%", frac * 100.), BadgeTone::Neutral)
+                    .into_any_element()
             };
             let mut card = self.card().child(self.media_row(
                 self.symbol(transfer_icon(j.kind)),
@@ -127,7 +111,7 @@ impl View<'_, '_> {
 
             if let Some(result) = &j.result {
                 if j.is_complete() && j.done == 0 && j.kind != JobKind::SpeedTest {
-                    card = card.child(self.sub("No file data needed"));
+                    card = card.child(self.sub("All files skipped"));
                 } else if j.is_complete() {
                     let rate = if j.kind == JobKind::SpeedTest {
                         j.speed
@@ -135,10 +119,11 @@ impl View<'_, '_> {
                         j.done as f64 / j.elapsed.max(0.001)
                     };
                     card = card
-                        .child(self.rates(rate))
+                        .child(self.primary_rate(rate))
                         .child(self.sub(format!("Average speed over {}", duration(j.elapsed))));
                 } else {
-                    card = card.child(self.warning(result.clone()));
+                    card =
+                        card.child(self.warning(format!("job-warning-{}", j.id), result.clone()));
                 }
                 if let Some(path) = &j.destination {
                     let folder_selector = format!("folder{}", j.id);
@@ -177,7 +162,7 @@ impl View<'_, '_> {
                     card = card.child(
                         row()
                             .justify_between()
-                            .child(self.rates(j.speed))
+                            .child(self.primary_rate(j.speed))
                             .child(self.num_sub(eta)),
                     );
                     if j.samples.len() > 1 {
@@ -186,7 +171,12 @@ impl View<'_, '_> {
                 }
                 if !benchmark && !preparing && j.total > 0 {
                     card = card
-                        .child(controls::progress_bar(Some(frac), self.p))
+                        .child(
+                            Progress::new(("job-progress", j.id as usize))
+                                .value(frac * 100.)
+                                .with_size(Size::Small)
+                                .w_full(),
+                        )
                         .child(
                             row()
                                 .justify_between()
@@ -221,11 +211,7 @@ impl View<'_, '_> {
                     actions = actions.child(div().flex_1()).child(
                         self.link(
                             SharedString::from(details_key),
-                            if j.expanded {
-                                "Hide details"
-                            } else {
-                                "Details"
-                            },
+                            if j.expanded { "Hide files" } else { "Files" },
                             Some(FOLDER),
                             Action::ToggleFiles(j.id),
                         )
@@ -255,8 +241,7 @@ impl View<'_, '_> {
                     ));
                 }
                 if j.paths.len() > 8 {
-                    card =
-                        card.child(self.sub(format!("And {} more selections", j.paths.len() - 8)));
+                    card = card.child(self.sub(format!("And {} more items", j.paths.len() - 8)));
                 }
             }
             if j.is_active() {
@@ -269,7 +254,10 @@ impl View<'_, '_> {
 
         let online_peers = self.d.link.peers();
         if !self.d.transfers.queue.is_empty() {
-            list = list.child(self.title(format!("Queue ({})", self.d.transfers.queue.len())));
+            list = list.child(self.title(format!(
+                "Waiting to send ({})",
+                self.d.transfers.queue.len()
+            )));
         }
         for (i, queued) in self.d.transfers.queue.iter().enumerate() {
             let can_start = online_peers.iter().any(|peer| peer.id == queued.peer.id)
@@ -280,7 +268,7 @@ impl View<'_, '_> {
             if can_start {
                 trailing = trailing.child(self.button(
                     SharedString::from(format!("startjob-{i}")),
-                    "Start",
+                    "Send now",
                     Some(UPLOAD),
                     Action::RunQueued(i),
                     true,
@@ -307,16 +295,16 @@ impl View<'_, '_> {
                     "{} {} · {}",
                     queued.paths.len(),
                     if queued.paths.len() == 1 {
-                        "selection"
+                        "item"
                     } else {
-                        "selections"
+                        "items"
                     },
                     if can_start {
                         "Ready"
                     } else if online_peers.iter().any(|p| p.id == queued.peer.id) {
                         "Waiting for current transfer"
                     } else {
-                        "Waiting for reconnection"
+                        "Waiting for laptop to reconnect"
                     }
                 ),
                 trailing,
@@ -328,10 +316,10 @@ impl View<'_, '_> {
                 .child(
                     row()
                         .justify_between()
-                        .child(self.title("Recent transfers"))
+                        .child(self.title("Recent"))
                         .child(self.link(
                             "view-history",
-                            "View history",
+                            "View all history",
                             Some(HISTORY),
                             Action::Page(Page::History),
                         )),

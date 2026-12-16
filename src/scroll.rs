@@ -207,11 +207,13 @@ impl Element for Scrollbar {
 }
 
 pub fn viewport(content: Stateful<Div>, handle: &ScrollHandle, color: Hsla) -> Div {
+    // Inset the track from the viewport's top/bottom edges so the thumb
+    // never paints over the host panel's rounded corners.
     let bar = div()
         .absolute()
         .right_0()
-        .top_0()
-        .h_full()
+        .top(px(8.))
+        .bottom(px(8.))
         .w(px(12.))
         .child(Scrollbar {
             handle: handle.clone(),
