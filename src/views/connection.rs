@@ -206,10 +206,7 @@ impl View<'_, '_> {
                     .min_w_0()
                     .gap(px(2.))
                     .child(self.label(adapter.name.clone()).truncate())
-                    .child(
-                        self.xsmall(sub, th.muted_foreground)
-                            .truncate(),
-                    ),
+                    .child(self.xsmall(sub, th.muted_foreground).truncate()),
             )
             .child(actions);
 

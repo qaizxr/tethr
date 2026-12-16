@@ -2,6 +2,12 @@
 name = "tethr"
 version = "0.1.0"
 edition = "2024"
+description = "Direct encrypted file transfers for Windows laptops at wire speed."
+license = "MIT"
+repository = "https://github.com/qaizxr/tethr"
+readme = "README.md"
+keywords = ["file-transfer", "lan", "windows", "gpui", "tls"]
+categories = ["network-programming", "gui"]
 
 [dependencies]
 gpui = { version = "0.3.0", default-features = false }

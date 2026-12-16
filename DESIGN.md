@@ -14,7 +14,7 @@ During transfer show speed, graph, file, progress, remaining time, pause and can
 
 ## Design
 
-The primary application uses GPUI (`gpui` + `gpui_platform` on Direct3D 11) with GPUI Kit (`gpui-kit` 1.0) as the only design system — no custom theme or widget code. Controls are Kit's (`Button`, `Tag`, `Alert`, `Switch`, segmented `ToggleGroup`, `Input`/`InputState`, `Progress`/`ProgressCircle`, `Spinner`) painted from Kit's built-in Default Dark theme tokens via `cx.theme()`; the app is dark-only. Inter is registered into the Kit theme as the UI font, and monospace text uses the theme's mono font (Consolas on Windows). Panels, cards and dialogs separate by Kit tonal surfaces and borders. A custom 40 px title bar hosts the app logo and name, drag strip, and Windows caption controls; the [Tethr brand guidelines](docs/brand.md) define the lime app icon, solid dot, open ring and custom wordmark (brand assets only — interface design is entirely GPUI Kit's). Keep Settings at the bottom of the left navigation pane, which is always shown expanded at a fixed width. Target 1000 × 680 logical pixels, resize gracefully and test at 100–200% Windows scaling. Support keyboard actions and reduced motion. Group preferences by General, Transfers, Network and About.
+The primary application uses GPUI (`gpui` + `gpui_platform` on Direct3D 11) with GPUI Kit (`gpui-kit` 1.0) as the only design system — no custom theme or widget code. Controls are Kit's (`Button`, `Tag`, `Alert`, `Switch`, segmented `ToggleGroup`, `Input`/`InputState`, `Progress`/`ProgressCircle`, `Spinner`) painted from Kit's built-in Default Dark theme tokens via `cx.theme()`; the app is dark-only. Inter is registered into the Kit theme as the UI font, and monospace text uses the theme's mono font (Consolas on Windows). Panels, cards and dialogs separate by Kit tonal surfaces and borders. A custom 40 px title bar hosts the app logo and name, drag strip, and Windows caption controls; the [Tethr brand guidelines](docs/brand.md) define the lime app icon, tether-arrow mark and custom wordmark (brand assets only — interface design is entirely GPUI Kit's). Keep Settings at the bottom of the left navigation pane, which is always shown expanded at a fixed width. Target 1000 × 680 logical pixels, resize gracefully and test at 100–200% Windows scaling. Support keyboard actions and reduced motion. Group preferences by General, Transfers, Network and About.
 
 ## Architecture and targets
 
@@ -34,10 +34,3 @@ Targets in MB/s on sufficiently fast hardware are 110–118 for 1 GbE, 275–295
 8. Packaging and validation.
 
 Exercise loopback with independent identities, rejected connections, invalid paths, duplicates, empty folders, Unicode, corrupt chunks, changing files, interruptions and full-duplex jobs. Test long paths, thousands of files, 100 GB+ files, low disk space, sleep, real cable disconnects, scaling, resource use, firewall prompts and transfer rates on two laptops before release. This document records the agreed scope, not release status.
-
-
-
-
-
-
-

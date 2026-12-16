@@ -155,10 +155,7 @@ impl View<'_, '_> {
                 .child(self.panel().child(self.device_rows(active)));
         } else if searching {
             let (title, sub) = if attempting {
-                (
-                    "Connecting…",
-                    "Confirm the 6-digit code on both laptops.",
-                )
+                ("Connecting…", "Confirm the 6-digit code on both laptops.")
             } else if !active.ready {
                 (
                     "Searching for other laptop",
@@ -177,13 +174,12 @@ impl View<'_, '_> {
             };
             page = page.child(self.wifi_searching_block(title, sub));
         } else {
-            page = page
-                .child(
-                    col()
-                        .gap(px(8.))
-                        .child(div().px(px(4.)).child(self.section("Nearby laptops")))
-                        .child(self.panel().child(self.device_rows(active))),
-                );
+            page = page.child(
+                col()
+                    .gap(px(8.))
+                    .child(div().px(px(4.)).child(self.section("Nearby laptops")))
+                    .child(self.panel().child(self.device_rows(active))),
+            );
         }
 
         if active.ready && !attempting {

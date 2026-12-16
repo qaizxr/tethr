@@ -1,58 +1,139 @@
-# Tethr for Windows
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/lockup-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/lockup-light.svg" />
+    <img alt="Tethr" src="assets/brand/lockup-dark.svg" width="220" />
+  </picture>
 
-Move files. At wire speed.
+  <h3>Move files. At wire speed.</h3>
 
-[Brand guidelines and logo files](docs/brand.md)
+  <p>
+    Direct, encrypted local file transfers for Windows x64 over Ethernet, USB4 / Thunderbolt, Wi-Fi, and Wi-Fi Direct — no accounts, relays, or Internet required.
+  </p>
 
-Tethr is a local transfer application for Windows x64. Both laptops run the same program. The executable stores settings, history and a Windows-user-protected identity in %LOCALAPPDATA%\Tethr. No accounts or Internet services are needed.
+  <p>
+    <a href="https://github.com/qaizxr/tethr/actions/workflows/ci.yml">
+      <img src="https://github.com/qaizxr/tethr/actions/workflows/ci.yml/badge.svg" alt="CI" />
+    </a>
+    <a href="https://github.com/qaizxr/tethr/releases/latest">
+      <img src="https://img.shields.io/github/v/release/qaizxr/tethr?label=release" alt="Latest Release" />
+    </a>
+    <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D6" alt="Windows x64" />
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" />
+    </a>
+  </p>
 
-## First transfer
+  <p>
+    <a href="https://github.com/qaizxr/tethr/releases/latest"><strong>Download</strong></a> ·
+    <a href="#quick-start">Quick Start</a> ·
+    <a href="#building-from-source">Build from Source</a> ·
+    <a href="DESIGN.md">Design</a> ·
+    <a href="docs/brand.md">Brand Guidelines</a>
+  </p>
+</div>
 
-1. Run Tethr.exe on both computers. The ZIP contains only Tethr.exe; run it directly or copy it anywhere (for example into `%LOCALAPPDATA%\Programs\Tethr` and create a shortcut) if you want it installed per-user.
-2. Connect the laptops with Ethernet. For a direct USB-C connection, use computers and a cable that support USB4 or compatible Thunderbolt networking. Windows must expose an IPv4 network adapter. A USB-C charging cable alone is insufficient. A pair of USB-to-Ethernet adapters is another option.
-3. In the sidebar, open the same connection screen on both computers — **Wi-Fi**, **Ethernet**, or **Thunderbolt**. The Wi-Fi screen starts searching as soon as you open it; on the other screens choose **Find the other laptop**. Use Wi-Fi only on a trusted network. If Windows asks for firewall access, allow Tethr on that network.
-4. Select a nearby laptop. If discovery takes too long, choose **Connect using IP** on one laptop and enter the address and port displayed on the other laptop’s search screen. Both devices need to be on the same subnet. Automatic discovery uses the same port on both laptops, by default TCP and UDP 47321.
-5. Compare the six digits on both screens in person. Decline if the codes differ. After pairing, choose **Send files**, add files or folders, review the list and choose **Start transfer**.
-6. On the receiving laptop, review the offer and destination, choose a conflict policy and click **Accept**. **Receive files** shows the save location while you wait. The default policy keeps both copies. Compare calculates BLAKE3 hashes for conflicts and shows relative modification times. Use the individual choice buttons to override the shared policy.
-7. Open **Transfers** for progress or **History** to review and retry. Closing the window during an active transfer hides it in the Windows tray. Click the Tethr tray icon to restore it.
+---
 
-Use Ctrl + , for Settings, Ctrl + H for History and Ctrl + T for Transfers. Settings includes search and saves valid changes automatically, including the reduce-motion option.
+## Features
 
-## Wi-Fi Direct
+- **Direct peer-to-peer transport** — Transfer between two Windows PCs over wired Ethernet, USB4/Thunderbolt networking, Wi-Fi, or Windows Wi-Fi Direct with zero cloud relays or accounts.
+- **Verified TLS 1.3 encryption** — Each machine stores a Windows-user-protected device identity in `%LOCALAPPDATA%\Tethr`. First-time connections bind TLS sessions via [RFC 9266](https://www.rfc-editor.org/rfc/rfc9266.html) exporters and require an in-person 6-digit code comparison before pinning trust.
+- **Wire-speed transfer engine** — Opens up to 4 parallel TCP streams with adaptive 512 KiB–4 MiB chunks, parallel small-file hashing, selective Zstandard compression, and pipelined BLAKE3 verification.
+- **Conflict control & resumable transfers** — Choose *Keep both*, *Replace*, *Skip*, or *Compare* (with BLAKE3 hashes and timestamps) globally or per file. Interrupted transfers resume safely from `.tethr-partials` and never publish unverified bytes.
+- **Native Windows desktop experience** — Built in Rust with GPUI (`Direct3D 11`), drag-and-drop support, system tray hiding during active transfers, built-in network & drive speed tests, and a single portable executable.
 
-On compatible Windows PCs, pair the devices in Windows first. Open the **Wi-Fi** screen, choose **Wi-Fi Direct**, and select the paired PC. Tethr waits for Windows to supply the direct link's IPv4 adapter, then starts the usual discovery and code comparison. If the other PC already has the direct adapter active, it can also select that adapter. If no device appears or Windows does not provide IPv4, use a shared Wi-Fi network or Ethernet. Stopping Tethr's server releases its direct session.
+## Download & Install
 
-## Recovery and privacy
+Grab the latest build from [GitHub Releases](https://github.com/qaizxr/tethr/releases/latest):
 
-- If Windows cannot create a profile-protected key because the profile is missing, Tethr uses Windows logon encryption for a temporary key in `device-session.bin`. It expires at sign-out. Tethr requires confirmation for each connection and transfer involving a temporary identity. An existing `device.bin` must unlock successfully. Tethr never replaces it with a temporary key.
+- **`Tethr.exe`** — Standalone Windows x64 executable (statically linked CRT; no runtime installer required).
+- **`Tethr-Windows-x64.zip`** — Portable archive containing `Tethr.exe` and license files.
+- **`SHA256SUMS.txt`** — Checksums to verify downloads.
 
-- Incomplete data remains in the destination's .tethr-partials folder. Resume with the same sender, source path and destination. The sender checks the saved prefix before using it. A different prefix makes the file restart. The receiver verifies the completed file before publishing it.
-- Pending sends are saved locally and may run again when you restart the server and reconnect to the same paired device. Remove unwanted entries in Transfers. An offer may need fresh approval. Use Skip or Compare to avoid duplicating already completed files on a batch retry.
-- If a cable is removed, Tethr watches for the same wired adapter. Wi-Fi requires a manual selection. If the new address or firewall prevents rediscovery, reconnect by IP. Disk errors and failed checksums can require a manual retry. Settings can discard unfinished downloads in the current destination.
-- Trust is bound to device certificates. Forget a device in Settings to require fresh pairing. Auto-accept is off by default. It applies to all trusted devices and uses Keep both. Trust only computers you control. Device names are visible to peers on the selected subnet during discovery.
-- Transfer history and pending source paths are local to your Windows profile. History is capped at 200 records. The diagnostic export omits file paths and device names. Clearing history does not remove your files or the transfer queue.
-- To uninstall, turn off Explorer integration and sign-in startup in Settings. Exit Tethr, remove the shortcut and executable. Removing the local profile also resets trust and history.
+Run `Tethr.exe` directly on both laptops, or copy it to a per-user folder such as `%LOCALAPPDATA%\Programs\Tethr` and create a shortcut.
 
-## Performance and limitations
+> **Uninstall:** Disable Explorer integration and sign-in startup in **Settings**, exit Tethr, and delete the executable/shortcut. Delete `%LOCALAPPDATA%\Tethr` to reset trusted devices, settings, and history.
 
-Link speed is the adapter's advertised rate. **Speed test** measures one encrypted TCP stream in one direction. The optional destination drive test writes a temporary 128 MiB file. Operating-system caching can affect its read result.
+## Quick Start
 
-Transfers run without a bandwidth cap. When files of 64 KiB or larger total at least 8 MiB, Tethr opens up to four parallel streams. It adjusts large-file chunks between 512 KiB and 4 MiB as the send queues fill and drain. Tethr uses recent speed tests and transfers of at least 32 MiB of encoded data to estimate each peer's speed. At 350 MiB/s or above it skips compression. Otherwise it samples large files and stops compressing a file when a chunk saves 10% or less. Measurements expire after two minutes or on disconnect.
+1. **Connect the two PCs**
+   - **Ethernet / USB4 / Thunderbolt (fastest):** Connect directly with an Ethernet cable, a pair of USB-to-Ethernet adapters, or a USB4 / Thunderbolt networking cable and PCs that expose a Windows IPv4 adapter (see Microsoft's [USB4 interdomain connections](https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/usb4-interdomain-connections)). A standard USB-C charging cable alone cannot establish a network link.
+   - **Wi-Fi:** Connect both PCs to the same trusted network.
+2. **Discover your peer**
+   - Open the matching connection screen (**Wi-Fi**, **Ethernet**, or **Thunderbolt**) on both laptops. Wi-Fi starts scanning automatically; on wired screens, click **Find the other laptop**. Allow Tethr through Windows Firewall when prompted.
+   - Automatic discovery uses TCP/UDP port `47321` by default on the same subnet. You can also click **Connect using IP** and enter the address and port shown on the other laptop.
+3. **Verify & pair**
+   - Compare the 6-digit security code on both screens in person. Decline if the codes do not match.
+4. **Send & accept files**
+   - Choose **Send files**, drag and drop or browse files and folders, review the queue, and click **Start transfer**.
+   - On the receiving laptop, choose a destination and conflict policy (default: *Keep both*) and click **Accept**.
+5. **Track transfers**
+   - Monitor live throughput and verification in **Transfers**, or review and retry past jobs in **History**. Closing the window during an active transfer minimizes Tethr to the Windows system tray.
 
-Tethr reads and hashes groups of small files in parallel. After success, paired peers can reuse their encrypted control connection for up to 15 seconds. Each batch still follows the receiver's approval settings. The receiver can verify a file or stage up to 32 small files while receiving the next group. For new files of at least 16 MiB, it reads back and hashes saved blocks while later blocks arrive. Resumed files get a full verification pass. Every file must pass its final BLAKE3 check before publication.
+### Wi-Fi Direct
 
-Progress counts file data transferred during this attempt. Skipped files and verified resume prefixes do not add to the speed or remaining bytes. Rates use uncompressed file sizes. The ETA covers the remaining data transfer. Tethr shows a separate verification state until the receiver confirms success. The completed average includes verification and excludes approval waits and pauses.
+On compatible Windows PCs, pair both laptops in Windows first, then open **Wi-Fi → Wi-Fi Direct** in Tethr and select the paired device. Tethr waits for Windows to bring up the direct IPv4 adapter and proceeds with standard discovery and 6-digit code pairing. Stopping Tethr's server releases the Wi-Fi Direct session.
 
-Run `cargo test --release --test loopback file_throughput -- --ignored --nocapture` to time five encrypted 128 MiB transfers on one PC. Each sample includes connection setup, file I/O and verification. Compare medians using the same build profile. To measure the physical link, send the same large file between two PCs over each adapter and time through verification.
+### Keyboard Shortcuts
 
-This build is a local preview. Validate it with copies of important files. Physical laptop-to-laptop performance, very large transfers, low-space recovery, firewall profiles and sleep/wake behaviour need hardware testing. The custom protocol has no independent security audit. The application is unsigned. Metadata preservation covers modification time to the second and the hidden flag. Links and junctions are skipped. One selection is limited to 200,000 items and 32 MiB of serialized metadata.
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl + ,` | Open Settings |
+| `Ctrl + T` | Open Transfers |
+| `Ctrl + H` | Open History |
 
-## Development
+## Performance & Transfer Pipeline
 
-Use Windows x64 with Rust stable, the Visual Studio C++ build tools and a Windows SDK.
+- **Adaptive parallelism & chunking:** Files ≥ 64 KiB totaling at least 8 MiB use up to 4 parallel streams, scaling chunks between 512 KiB and 4 MiB as send queues fill and drain.
+- **Selective compression:** Recent peer speed estimates (valid for 2 minutes or until disconnect) skip compression automatically at ≥ 350 MiB/s. On slower links, large files are sampled and compression stops if a chunk saves ≤ 10%.
+- **Overlapped verification:** Small files are read and hashed in parallel and staged in batches of up to 32; new files ≥ 16 MiB overlap disk readback hashing with incoming blocks. Every file must pass a full BLAKE3 check before publication.
+- **Accurate metrics:** Progress and rates reflect uncompressed payload bytes moved in the current attempt (excluding skipped files and verified resume prefixes). A dedicated verification state is shown until the receiver confirms integrity.
+- **Built-in Speed Test:** Measures an encrypted TCP stream in one direction, with an optional 128 MiB temporary destination drive benchmark.
 
-- `cargo run --release` launches the application.
-- `cargo test --all-targets` runs the GPUI UI tests and encrypted loopback transport tests.
-- `packaging/Build.ps1` builds the portable binary and ZIP.
+To run the local encrypted loopback throughput benchmark (five 128 MiB transfers including connection setup, disk I/O, and verification):
 
-See [DESIGN.md](DESIGN.md) for the agreed product goals and test plan. Windows describes the supported USB link in [USB4 interdomain connections](https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/usb4-interdomain-connections). TLS session binding uses the exporter described in [RFC 9266](https://www.rfc-editor.org/rfc/rfc9266.html).
+```powershell
+cargo test --release --test loopback file_throughput -- --ignored --nocapture
+```
+
+## Security, Recovery & Privacy
+
+- **Device identity:** Keys are protected with Windows DPAPI in `%LOCALAPPDATA%\Tethr\device.bin`. If a Windows profile is unavailable, Tethr falls back to a logon-scoped temporary key (`device-session.bin`) that expires at sign-out and requires manual confirmation on every connection and transfer. An existing `device.bin` is never silently replaced.
+- **Trust management:** Trust is bound to device certificates and can be revoked anytime in **Settings**. Auto-accept is disabled by default (when enabled, it applies only to trusted devices using *Keep both*). Device names are visible to peers on the selected subnet during discovery.
+- **Interruption recovery:** Partial transfers stay in `.tethr-partials` inside the destination folder. On resume, the sender validates the saved prefix before continuing (restarting the file if it differs), and the receiver runs a full BLAKE3 verification before publishing. Wired adapters are watched automatically on reconnect; Wi-Fi requires manual reselection.
+- **Local-only data:** Transfer history (capped at 200 entries) and pending queues stay strictly on your machine. Diagnostic exports omit file paths and device names.
+
+## Current Limitations
+
+- **Preview status:** Validate with copies of important files. Multi-laptop hardware rates, very large transfers, low-space recovery, firewall edge cases, and sleep/wake behavior require real-hardware testing.
+- **Unsigned binary & audit:** Release executables are currently unsigned (Windows SmartScreen may prompt on first run), and the custom transport protocol has not undergone an independent security audit.
+- **Filesystem scope:** Preserves modification times (1-second precision) and the hidden attribute. Symlinks and junctions are skipped. A single transfer selection is capped at 200,000 items and 32 MiB of serialized metadata.
+
+## Building from Source
+
+### Prerequisites
+
+- Windows x64
+- [Rust](https://rustup.rs/) (stable, Edition 2024)
+- Visual Studio C++ Build Tools & Windows SDK
+
+### Commands
+
+```powershell
+# Launch the desktop application
+cargo run --release
+
+# Run GPUI UI tests and encrypted loopback transport tests
+cargo test --all-targets
+
+# Build standalone Tethr.exe, portable ZIP, and SHA256SUMS.txt in target/distribution
+./packaging/Build.ps1
+```
+
+See [DESIGN.md](DESIGN.md) for product architecture, design goals, and validation scope, and [docs/brand.md](docs/brand.md) for logo usage and icon regeneration.
+
+## License
+
+Tethr is licensed under the [MIT License](LICENSE).  
+The bundled Inter typeface is licensed under the [SIL Open Font License 1.1](assets/inter-OFL.txt).

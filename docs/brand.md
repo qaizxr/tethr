@@ -17,7 +17,7 @@ On a 512 × 512 canvas, the tile has a corner radius of 114. The symbol is a bol
 | White or light | Ink | Ink | [Light background SVG](../assets/brand/lockup-light.svg) |
 | Ink or dark | Lime | Paper | [Dark background SVG](../assets/brand/lockup-dark.svg) |
 
-Scale each horizontal logo as one unit. Both exports have a transparent 4:1 canvas and preserve the board’s symbol spacing and letterforms. Use the matching version in Settings → About. In the title bar, use the app name in Rune’s interface type.
+Scale each horizontal logo as one unit. Both exports have a transparent 4:1 canvas and preserve the board’s symbol spacing and letterforms. Use the matching version in Settings → About. In the title bar, use the app name in Inter (GPUI Kit’s interface font).
 
 ## Palette
 
