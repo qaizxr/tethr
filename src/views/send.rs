@@ -73,9 +73,9 @@ impl View<'_, '_> {
 
         let mut page = col().w_full().gap(px(14.));
         let summary = match &self.d.staged.state {
-            ScanState::Empty | ScanState::Scanning(_) => self
-                .card()
-                .child(self.busy("scan-spinner", "Checking file sizes…")),
+            ScanState::Empty | ScanState::Scanning(_) => {
+                self.card().child(self.busy("Checking file sizes…"))
+            }
             ScanState::Failed(error) => row()
                 .w_full()
                 .gap(px(12.))

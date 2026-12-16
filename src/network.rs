@@ -242,14 +242,7 @@ impl PairLimiter {
         let ip_excess = entry.attempts.saturating_sub(3);
         let global_excess = self.global.attempts.saturating_sub(6);
         if ip_excess > 0 || global_excess > 0 {
-            let excess = ip_excess.max(global_excess).min(6);
-            let backoff = Duration::from_secs((1u64 << excess).min(60));
-            if ip_excess > 0 {
-                entry.blocked_until = Some(now + backoff);
-            }
-            if global_excess > 0 {
-                self.global.blocked_until = Some(now + backoff);
-            }
+            apply_backoff(entry, &mut self.global, now, ip_excess, global_excess);
             let warn =
                 self.maybe_warn(now, format!("Blocked repeated pairing attempts from {ip}."));
             return Err(warn);
@@ -271,14 +264,7 @@ impl PairLimiter {
         let ip_excess = entry.failures.saturating_sub(1);
         let global_excess = self.global.failures.saturating_sub(3);
         if ip_excess > 0 || global_excess > 0 {
-            let excess = ip_excess.max(global_excess).min(6);
-            let backoff = Duration::from_secs((1u64 << excess).min(60));
-            if ip_excess > 0 {
-                entry.blocked_until = Some(now + backoff);
-            }
-            if global_excess > 0 {
-                self.global.blocked_until = Some(now + backoff);
-            }
+            apply_backoff(entry, &mut self.global, now, ip_excess, global_excess);
         }
         if entry.failures >= 3 || self.global.failures >= 5 {
             self.maybe_warn(
@@ -292,6 +278,23 @@ impl PairLimiter {
 
     fn record_success(&mut self, ip: Ipv4Addr) {
         self.per_ip.remove(&ip);
+    }
+}
+
+fn apply_backoff(
+    entry: &mut PairWindow,
+    global: &mut PairWindow,
+    now: Instant,
+    ip_excess: u32,
+    global_excess: u32,
+) {
+    let excess = ip_excess.max(global_excess).min(6);
+    let backoff = Duration::from_secs((1u64 << excess).min(60));
+    if ip_excess > 0 {
+        entry.blocked_until = Some(now + backoff);
+    }
+    if global_excess > 0 {
+        global.blocked_until = Some(now + backoff);
     }
 }
 
@@ -554,7 +557,7 @@ impl Server {
     pub fn pair(&self, addr: SocketAddrV4) {
         let s = self.state.clone();
         self.runtime.as_ref().unwrap().spawn(async move {
-            let result: Result<()> = async {
+            if let Err(e) = async {
                 let (mut wire, id) = s.dial(addr, Kind::Pair).await?;
                 let hello: Hello =
                     timeout(Duration::from_secs(10), read_msg(&mut wire, 1024)).await??;
@@ -571,8 +574,8 @@ impl Server {
                 )
                 .await
             }
-            .await;
-            if let Err(e) = result {
+            .await
+            {
                 s.emit(Event::Warning(format!("Connection failed: {e}")))
             }
         });
@@ -1031,31 +1034,16 @@ impl State {
             .busy
             .contains(&peer.id)
         {
-            return timeout(
-                Duration::from_secs(10),
-                files::decline(stream, "Already receiving from this device".into()),
-            )
-            .await??
-            .pipe_false();
+            return decline_offer(stream, "Already receiving from this device").await;
         }
         let (reply, decision) = oneshot::channel();
         self.emit(Event::Offer(peer.clone(), m.clone(), reply));
         let Ok(Ok(first)) = timeout(Duration::from_secs(300), decision).await else {
-            return timeout(
-                Duration::from_secs(10),
-                files::decline(stream, "Transfer declined or expired".into()),
-            )
-            .await??
-            .pipe_false();
+            return decline_offer(stream, "Transfer declined or expired").await;
         };
         let (dir, policy, overrides) = match first {
             OfferDecision::Decline => {
-                return timeout(
-                    Duration::from_secs(10),
-                    files::decline(stream, "Transfer declined".into()),
-                )
-                .await??
-                .pipe_false();
+                return decline_offer(stream, "Transfer declined").await;
             }
             OfferDecision::Accept {
                 dir,
@@ -1079,12 +1067,7 @@ impl State {
                         overrides,
                     })) => (dir, policy, overrides),
                     _ => {
-                        return timeout(
-                            Duration::from_secs(10),
-                            files::decline(stream, "Transfer declined".into()),
-                        )
-                        .await??
-                        .pipe_false();
+                        return decline_offer(stream, "Transfer declined").await;
                     }
                 }
             }
@@ -1096,12 +1079,7 @@ impl State {
             .busy
             .insert(peer.id.clone())
         {
-            return timeout(
-                Duration::from_secs(10),
-                files::decline(stream, "Already receiving from this device".into()),
-            )
-            .await??
-            .pipe_false();
+            return decline_offer(stream, "Already receiving from this device").await;
         }
         let _busy = BusyGuard {
             registry: &self.peers,
@@ -1127,14 +1105,13 @@ impl State {
             policy,
             overrides: &overrides,
         };
-        let success = self
+        Ok(self
             .finish(
                 job,
                 c,
                 files::receive_parallel(stream, cfg, &mut meter, lanes),
             )
-            .await;
-        Ok(success)
+            .await)
     }
 
     async fn pair(&self, wire: Wire, peer: Peer, outbound: bool) -> Result<()> {
@@ -1241,7 +1218,6 @@ impl State {
         };
         phase2?;
 
-        // Release untrusted pairing slot and acquire a dedicated keepalive pair slot.
         drop(untrusted_slot);
         let _pair_slot = self
             .pair_slots
@@ -1321,14 +1297,9 @@ impl State {
     }
 }
 
-trait PipeFalse {
-    fn pipe_false(self) -> Result<bool>;
-}
-
-impl PipeFalse for () {
-    fn pipe_false(self) -> Result<bool> {
-        Ok(false)
-    }
+async fn decline_offer(stream: &mut Stream, why: &str) -> Result<bool> {
+    timeout(Duration::from_secs(10), files::decline(stream, why.into())).await??;
+    Ok(false)
 }
 
 fn is_retryable(err: &anyhow::Error) -> bool {

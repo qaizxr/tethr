@@ -242,18 +242,15 @@ impl Desktop {
                 }
             }
             Action::Choose(i) => {
-                let valid = if let Some(active) = self.link.running_mut()
+                if let Some(active) = self.link.running_mut()
                     && i < active.peers.len()
                 {
                     active.selected_peer = i;
-                    true
-                } else {
-                    false
-                };
-                if valid && self.page != Page::Speed {
-                    self.browsing_devices = false;
-                    let page = self.active_connection_page();
-                    self.navigate(page, w, cx);
+                    if self.page != Page::Speed {
+                        self.browsing_devices = false;
+                        let page = self.active_connection_page();
+                        self.navigate(page, w, cx);
+                    }
                 }
             }
             Action::Pair(ok) => {
@@ -392,7 +389,7 @@ impl Desktop {
                 }
             }
             Action::RemoveQueued(i) => {
-                if i < self.transfers.queue.len() && self.transfers.queue.remove(i).is_some() {
+                if self.transfers.queue.remove(i).is_some() {
                     persist = true;
                     self.maybe_flush_pending_restart();
                 }

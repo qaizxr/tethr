@@ -26,10 +26,6 @@ pub(crate) fn file_workers() -> &'static rayon::ThreadPool {
     })
 }
 
-pub(crate) fn hash_prefix(file: &mut File, n: u64) -> Result<blake3::Hasher> {
-    hash_prefix_cancel(file, n, None)
-}
-
 pub(crate) fn hash_prefix_cancel(
     file: &mut File,
     n: u64,
@@ -130,7 +126,10 @@ pub(crate) async fn compare<S: AsyncRead + AsyncWrite + Unpin>(
                 continue;
             };
             let meta = file.metadata()?;
-            let digest = hash_prefix(&mut file, len)?.finalize().to_hex().to_string();
+            let digest = hash_prefix_cancel(&mut file, len, None)?
+                .finalize()
+                .to_hex()
+                .to_string();
             local.push((idx, len, stamp(&meta), digest));
         }
         Ok(local)

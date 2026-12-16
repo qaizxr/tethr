@@ -88,11 +88,11 @@ impl View<'_, '_> {
                 row()
                     .gap(px(6.))
                     .flex_shrink_0()
-                    .child(self.loader(("job-spin", j.id as usize), 14.))
+                    .child(self.loader(14.))
                     .child(self.badge("Verifying…", BadgeTone::Accent))
                     .into_any_element()
             } else if preparing {
-                self.loader(("job-spin", j.id as usize), 16.)
+                self.loader(16.)
             } else if benchmark {
                 self.num_sub(bytes(j.done))
                     .flex_shrink_0()

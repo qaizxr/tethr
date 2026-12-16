@@ -3,6 +3,7 @@ use super::{
     SMALL_FILE_MAX,
     fs::{open_safe_readonly, stamp},
     hash::{file_workers, hash_prefix_cancel},
+    io_op,
     meter::Delivery,
     read_msg, write_msg,
 };
@@ -11,7 +12,6 @@ use rayon::prelude::*;
 use std::{
     collections::VecDeque,
     fs::{self, File},
-    future::Future,
     io::{Read, Seek},
     os::windows::fs::MetadataExt,
     path::Path,
@@ -30,18 +30,6 @@ const FAST_RATE: f64 = (350 << 20) as f64;
 const IO_TIMEOUT: Duration = Duration::from_secs(60);
 const OFFER_REPLY_TIMEOUT: Duration = Duration::from_secs(330);
 const RECEIPT_TIMEOUT: Duration = Duration::from_secs(120);
-
-async fn io_op<T>(
-    control: &Control,
-    dur: Duration,
-    fut: impl Future<Output = Result<T>>,
-) -> Result<T> {
-    tokio::select! {
-        biased;
-        _ = control.cancelled() => bail!("Cancelled"),
-        res = tokio::time::timeout(dur, fut) => res?,
-    }
-}
 
 // Frames are always MAX_CHUNK except for a file's tail. Shrinking frames
 // when the lane queue waits is counterproductive: that wait is expected

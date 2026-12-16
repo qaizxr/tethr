@@ -2,19 +2,17 @@ use super::{
     ABORT_DIGEST, BorrowedReply, Conflict, Control, Item, MAX_CHUNK, MIN_CHUNK, Manifest, Meter,
     Overrides, Resume, SKIP_OFFSET, SMALL_FILE_MAX, decline,
     fs::{
-        attributes, clean_dir, inspect_target, is_reparse_link, join_rel, open_partial,
-        open_safe_readonly, partial_in, publish, set_hidden_handle, set_modified, stage_dir,
-        target,
+        attributes, clean_dir, inspect_target, is_reparse_link, open_partial, open_safe_readonly,
+        partial_in, publish, set_hidden_handle, set_modified, stage_dir, target,
     },
     hash::{file_workers, hash_prefix_while},
-    write_msg,
+    io_op, write_msg,
 };
 use anyhow::{Result, bail, ensure};
 use rayon::prelude::*;
 use std::{
     collections::{HashSet, VecDeque},
     fs::{self, File},
-    future::Future,
     io::{ErrorKind, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
@@ -27,18 +25,6 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(60);
 const MID_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
-
-async fn io_op<T>(
-    control: &Control,
-    dur: Duration,
-    fut: impl Future<Output = Result<T>>,
-) -> Result<T> {
-    tokio::select! {
-        biased;
-        _ = control.cancelled() => bail!("Cancelled"),
-        res = tokio::time::timeout(dur, fut) => res?,
-    }
-}
 
 pub struct ReceiveConfig<'a> {
     pub dir: &'a Path,
@@ -184,6 +170,17 @@ impl Output {
             state.checked += data.len() as u64;
         }
         Ok(())
+    }
+}
+
+async fn discard_partial(output: Option<Output>, temp: &Path) {
+    if matches!(output, Some(Output::Disk(..))) {
+        let temp = temp.to_owned();
+        let _ = tokio::task::spawn_blocking(move || {
+            drop(output);
+            let _ = fs::remove_file(temp);
+        })
+        .await;
     }
 }
 
@@ -471,22 +468,14 @@ async fn receive_parallel_inner<S: AsyncRead + AsyncWrite + Unpin>(
             .await? as usize;
             if n == 0 {
                 // Source changed mid-file; close and remove orphaned partial.
-                let out = output.take();
-                if matches!(out, Some(Output::Disk(..))) {
-                    let temp_rm = temp.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        drop(out);
-                        let _ = fs::remove_file(temp_rm);
-                    })
-                    .await;
-                }
+                discard_partial(output.take(), &temp).await;
                 changed.push(&item.path);
                 continue 'files;
             }
             let (len, digest) = io_op(&meter.control, MID_FRAME_TIMEOUT, async {
                 let len = s.read_u32().await? as usize;
                 ensure!(
-                    n > 0 && n <= MAX_CHUNK && len > 0 && len <= n && pos + n as u64 <= item.size,
+                    n <= MAX_CHUNK && len > 0 && len <= n && pos + n as u64 <= item.size,
                     "Invalid chunk"
                 );
                 let mut digest = [0; 32];
@@ -512,21 +501,13 @@ async fn receive_parallel_inner<S: AsyncRead + AsyncWrite + Unpin>(
             let small_uncompressed_in_mem =
                 len == n && n < 64 * 1024 && matches!(output.as_ref(), Some(Output::Small(_)));
             if small_uncompressed_in_mem {
-                let encoded = striped
-                    .as_ref()
-                    .map_or_else(|| &buffer[..len], |frame| frame.bytes.as_slice());
-                let actual = striped
-                    .as_ref()
-                    .and_then(|frame| frame.digest)
-                    .unwrap_or_else(|| blake3::hash(encoded));
+                let encoded = &buffer[..len];
+                let actual = blake3::hash(encoded);
                 ensure!(
                     encoded.len() == n && actual.as_bytes() == &digest,
                     "Corrupt chunk, retry to resume"
                 );
                 output.as_mut().unwrap().write(encoded)?;
-                if let Some(frame) = striped {
-                    readers.recycle(frame.bytes);
-                }
             } else {
                 // Offload decompression, BLAKE3 verification, and disk writes
                 // off the Tokio runtime. Always await this blocking task so its
@@ -579,15 +560,7 @@ async fn receive_parallel_inner<S: AsyncRead + AsyncWrite + Unpin>(
         })
         .await?;
         if expected == ABORT_DIGEST {
-            let out = output.take();
-            if matches!(out, Some(Output::Disk(..))) {
-                let temp_rm = temp.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    drop(out);
-                    let _ = fs::remove_file(temp_rm);
-                })
-                .await;
-            }
+            discard_partial(output.take(), &temp).await;
             changed.push(&item.path);
             continue;
         }
@@ -628,8 +601,7 @@ async fn receive_parallel_inner<S: AsyncRead + AsyncWrite + Unpin>(
         let dir_owned = root.clone();
         tokio::task::spawn_blocking(move || -> Result<()> {
             for item in &new_dirs {
-                let path = join_rel(&dir_owned, &item.path);
-                let _ = target(&dir_owned, item)?;
+                let (path, _) = target(&dir_owned, item)?;
                 attributes(&path, item)?;
             }
             Ok(())

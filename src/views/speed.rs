@@ -183,7 +183,7 @@ impl View<'_, '_> {
                 .enumerate()
                 .map(|(i, p)| (p.name.clone(), i == selected_idx, Action::Choose(i)))
                 .collect();
-            net = net.child(self.segmented("test-peers", options, false));
+            net = net.child(self.segmented("test-peers", options));
         }
 
         let mut measurement = row()
@@ -283,7 +283,7 @@ impl View<'_, '_> {
         let mut result = col().items_center().gap(px(12.)).py(px(20.));
         result = match &self.d.disk {
             DiskBench::Running { .. } => result
-                .child(self.busy("drive-spinner", "Testing save folder…"))
+                .child(self.busy("Testing save folder…"))
                 .child(
                     div()
                         .w(px(260.))

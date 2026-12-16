@@ -24,7 +24,6 @@ use std::path::PathBuf;
 fn main() {
     let cli_paths: Vec<PathBuf> = std::env::args_os()
         .skip(1)
-        .filter(|_| !cfg!(test))
         .map(PathBuf::from)
         .filter(|p| p.exists())
         .collect();
@@ -53,16 +52,8 @@ fn main() {
                     max_h = max_h.min(work_h);
                 }
             }
-            let width = if prefs.width.is_finite() {
-                prefs.width.clamp(740., max_w)
-            } else {
-                1000.0_f32.min(max_w)
-            };
-            let height = if prefs.height.is_finite() {
-                prefs.height.clamp(540., max_h)
-            } else {
-                680.0_f32.min(max_h)
-            };
+            let width = prefs.width.clamp(740., max_w);
+            let height = prefs.height.clamp(540., max_h);
             let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
             gpui_kit::open_window(
                 WindowOptions {

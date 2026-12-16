@@ -228,7 +228,7 @@ impl View<'_, '_> {
         div().child(Alert::warning(id, message.into()))
     }
 
-    pub fn loader(&self, _id: impl Into<ElementId>, size_px: f32) -> AnyElement {
+    pub fn loader(&self, size_px: f32) -> AnyElement {
         if self.d.prefs.reduce_motion {
             glyph(LOADER, size_px, self.th.muted_foreground).into_any_element()
         } else {
@@ -239,10 +239,10 @@ impl View<'_, '_> {
         }
     }
 
-    pub fn busy(&self, id: impl Into<ElementId>, status: impl Into<SharedString>) -> Div {
+    pub fn busy(&self, status: impl Into<SharedString>) -> Div {
         row()
             .gap(px(8.))
-            .child(self.loader(id, 16.))
+            .child(self.loader(16.))
             .child(self.label(status))
     }
 
@@ -434,7 +434,6 @@ impl View<'_, '_> {
         &self,
         key: impl Into<SharedString>,
         options: Vec<(String, bool, Action)>,
-        _fit: bool,
     ) -> Div {
         let key: SharedString = key.into();
         let actions: Vec<Action> = options.iter().map(|o| o.2.clone()).collect();
@@ -474,7 +473,7 @@ impl View<'_, '_> {
                 )
             })
             .collect();
-        self.segmented(key, options, true)
+        self.segmented(key, options)
     }
 
     pub fn media_row(

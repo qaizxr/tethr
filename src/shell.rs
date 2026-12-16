@@ -91,17 +91,21 @@ fn is_local_drive_path(path: &Path) -> bool {
     )
 }
 
-fn open_folder_impl(path: &Path) -> bool {
+fn resolve_local_path(path: &Path) -> Option<PathBuf> {
     let candidate = if path.is_absolute() {
         strip_verbatim(path)
     } else if let Ok(abs) = std::path::absolute(path) {
         strip_verbatim(&abs)
     } else {
+        return None;
+    };
+    is_local_drive_path(&candidate).then_some(candidate)
+}
+
+fn open_folder_impl(path: &Path) -> bool {
+    let Some(candidate) = resolve_local_path(path) else {
         return false;
     };
-    if !is_local_drive_path(&candidate) {
-        return false;
-    }
     let target = match std::fs::metadata(&candidate) {
         Ok(meta) if meta.is_dir() => candidate,
         Ok(meta) if meta.is_file() => match candidate.parent() {
@@ -192,14 +196,7 @@ unsafe fn restore_window(hwnd: HWND) {
 fn prepare_forwarded_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for path in paths.iter().take(MAX_FORWARDED_PATHS) {
-        let candidate = if path.is_absolute() {
-            strip_verbatim(path)
-        } else if let Ok(abs) = std::path::absolute(path) {
-            strip_verbatim(&abs)
-        } else {
-            continue;
-        };
-        if is_local_drive_path(&candidate) {
+        if let Some(candidate) = resolve_local_path(path) {
             out.push(candidate);
         }
     }
@@ -260,9 +257,6 @@ pub fn forward_to_existing(paths: &[PathBuf]) -> bool {
             to_send.truncate(to_send.len() / 2);
             payload = serde_json::to_vec(&to_send).unwrap_or_default();
         }
-        if payload.len() > MAX_COPYDATA_BYTES as usize {
-            payload = b"[]".to_vec();
-        }
         let cds = COPYDATASTRUCT {
             dwData: COPYDATA_MAGIC,
             cbData: payload.len() as u32,
@@ -311,39 +305,37 @@ unsafe fn callback_inner(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, id: usize) 
             return 0;
         }
         if msg == WM_COPYDATA {
-            if l != 0 {
-                let cds = std::ptr::read_unaligned(l as *const COPYDATASTRUCT);
-                if cds.dwData == COPYDATA_MAGIC {
-                    if cds.cbData > MAX_COPYDATA_BYTES {
-                        return 0;
+            if l == 0 {
+                return DefSubclassProc(hwnd, msg, w, l);
+            }
+            let cds = std::ptr::read_unaligned(l as *const COPYDATASTRUCT);
+            if cds.dwData != COPYDATA_MAGIC {
+                return DefSubclassProc(hwnd, msg, w, l);
+            }
+            if cds.cbData > MAX_COPYDATA_BYTES {
+                return 0;
+            }
+            if !cds.lpData.is_null() && cds.cbData > 0 {
+                let bytes =
+                    std::slice::from_raw_parts(cds.lpData.cast::<u8>(), cds.cbData as usize);
+                if let Ok(paths) = serde_json::from_slice::<Vec<PathBuf>>(bytes) {
+                    let valid: Vec<PathBuf> = paths
+                        .into_iter()
+                        .take(MAX_FORWARDED_PATHS)
+                        .map(|p| strip_verbatim(&p))
+                        .filter(|p| is_local_drive_path(p))
+                        .collect();
+                    if !valid.is_empty() {
+                        STATE.with(|s| {
+                            let mut st = s.borrow_mut();
+                            let room = MAX_FORWARDED_PATHS.saturating_sub(st.incoming_paths.len());
+                            st.incoming_paths.extend(valid.into_iter().take(room));
+                        });
                     }
-                    if !cds.lpData.is_null() && cds.cbData > 0 {
-                        let bytes = std::slice::from_raw_parts(
-                            cds.lpData.cast::<u8>(),
-                            cds.cbData as usize,
-                        );
-                        if let Ok(paths) = serde_json::from_slice::<Vec<PathBuf>>(bytes) {
-                            let valid: Vec<PathBuf> = paths
-                                .into_iter()
-                                .take(MAX_FORWARDED_PATHS)
-                                .map(|p| strip_verbatim(&p))
-                                .filter(|p| is_local_drive_path(p))
-                                .collect();
-                            if !valid.is_empty() {
-                                STATE.with(|s| {
-                                    let mut st = s.borrow_mut();
-                                    let room =
-                                        MAX_FORWARDED_PATHS.saturating_sub(st.incoming_paths.len());
-                                    st.incoming_paths.extend(valid.into_iter().take(room));
-                                });
-                            }
-                        }
-                    }
-                    restore_window(hwnd);
-                    return 1;
                 }
             }
-            return DefSubclassProc(hwnd, msg, w, l);
+            restore_window(hwnd);
+            return 1;
         }
         if msg == CALLBACK {
             match l as u32 {
@@ -561,7 +553,6 @@ impl Shell {
         if self.hwnd.is_null() || self.icon.hIcon.is_null() {
             return false;
         }
-        self.icon.uFlags = NIF_MESSAGE | NIF_TIP | NIF_ICON;
         let icon = self.icon;
         unsafe {
             if !self.subclassed {

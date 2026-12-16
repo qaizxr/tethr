@@ -115,12 +115,11 @@ impl Offer {
                 started: Instant::now(),
             },
         );
-        if let OfferChannel::Initial(tx) = prev {
-            let _ = tx.send(OfferDecision::Compare { dir });
-            true
-        } else {
-            false
-        }
+        let OfferChannel::Initial(tx) = prev else {
+            return false;
+        };
+        let _ = tx.send(OfferDecision::Compare { dir });
+        true
     }
 }
 
@@ -201,20 +200,19 @@ impl ActiveServer {
     pub fn decline_offers_for(&mut self, peer_id: &str) {
         let mut i = 0;
         while i < self.offers.len() {
-            if self.offers[i].peer.id == peer_id {
-                if let Some(offer) = self.offers.remove(i) {
-                    if matches!(offer.channel, OfferChannel::Comparing { .. }) {
-                        self.declined_compares.push((
-                            offer.peer.id,
-                            offer.manifest.items.len(),
-                            offer.manifest.total(),
-                        ));
-                    } else {
-                        offer.decline();
-                    }
-                }
-            } else {
+            if self.offers[i].peer.id != peer_id {
                 i += 1;
+                continue;
+            }
+            let offer = self.offers.remove(i).expect("index checked in loop");
+            if matches!(offer.channel, OfferChannel::Comparing { .. }) {
+                self.declined_compares.push((
+                    offer.peer.id,
+                    offer.manifest.items.len(),
+                    offer.manifest.total(),
+                ));
+            } else {
+                offer.decline();
             }
         }
     }

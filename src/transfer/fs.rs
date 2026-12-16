@@ -31,9 +31,8 @@ pub(crate) fn is_name_surrogate_tag(tag: u32) -> bool {
 
 pub(crate) fn safe_name(name: &str) -> bool {
     let stem = name
-        .split('.')
-        .next()
-        .unwrap_or("")
+        .split_once('.')
+        .map_or(name, |(stem, _)| stem)
         .trim_end()
         .to_ascii_uppercase();
     !name.is_empty()
@@ -59,8 +58,7 @@ pub(crate) fn safe_name(name: &str) -> bool {
             stem.strip_prefix(p)
                 .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n))
         })
-        && !name.eq_ignore_ascii_case(STAGE)
-        && !name.eq_ignore_ascii_case(LEGACY_STAGE)
+        && !is_stage_name(name.as_ref())
 }
 
 pub(crate) fn stamp(m: &fs::Metadata) -> i64 {
@@ -103,14 +101,6 @@ pub(crate) fn is_reparse_link(path: &Path, m: &fs::Metadata) -> bool {
         return true;
     };
     handle_is_name_surrogate(f.as_raw_handle(), attrs).unwrap_or(true)
-}
-
-pub(crate) fn join_rel(base: &Path, rel: &str) -> PathBuf {
-    let mut p = base.to_owned();
-    for part in rel.split('/') {
-        p.push(part);
-    }
-    p
 }
 
 fn wide_path(path: &Path) -> Vec<u16> {
@@ -372,10 +362,7 @@ fn keep_both_name(stem: &str, ext: &str, n: u32) -> String {
     let tag = format!(" ({n})");
     let tag_u16 = tag.encode_utf16().count();
     let max_ext_u16 = 255usize.saturating_sub(tag_u16 + usize::from(!stem.is_empty()));
-    let mut ext_fit = truncate_utf16(ext, max_ext_u16).trim_end_matches(['.', ' ']);
-    if ext_fit == "." {
-        ext_fit = "";
-    }
+    let ext_fit = truncate_utf16(ext, max_ext_u16).trim_end_matches(['.', ' ']);
     let avail_stem = 255usize.saturating_sub(tag_u16 + ext_fit.encode_utf16().count());
     let stem_fit = truncate_utf16(stem, avail_stem);
     format!("{stem_fit}{tag}{ext_fit}")

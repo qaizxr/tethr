@@ -88,7 +88,7 @@ impl View<'_, '_> {
                     false,
                 ));
             } else if comparing {
-                choice_row = choice_row.child(self.busy("compare-spinner", "Checking…"));
+                choice_row = choice_row.child(self.busy("Checking…"));
             }
             out = out.child(
                 self.panel()

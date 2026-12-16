@@ -147,7 +147,7 @@ pub enum Local {
     Disk(u64, PathBuf, Result<String, String>),
     Refreshed {
         generation: u64,
-        adapters: Result<Vec<Adapter>, String>,
+        adapters: Option<Vec<Adapter>>,
         free: Option<u64>,
     },
     Scan(u64, Result<review::Selection, String>),
@@ -377,10 +377,6 @@ impl Desktop {
         self.message_is_error = false;
     }
 
-    pub fn has_blocking_modal(&self) -> bool {
-        self.link.has_modal() || self.direct.is_open() || self.confirm_discard
-    }
-
     pub(super) fn try_open_dialog(&self) -> Option<DialogGuard> {
         if self
             .dialog_open
@@ -520,6 +516,12 @@ impl Desktop {
         self.save();
     }
 
+    fn invalidate_refresh(&mut self) {
+        self.refresh_gen = self.refresh_gen.wrapping_add(1);
+        self.refresh_in_flight = false;
+        self.last_refresh = Instant::now();
+    }
+
     pub fn refresh(&mut self) {
         if self.refresh_in_flight {
             return;
@@ -531,7 +533,7 @@ impl Desktop {
         let tx = self.tx.clone();
         let dir = self.prefs.dir.clone();
         std::thread::spawn(move || {
-            let adapters = adapters::list().map_err(|e| e.to_string());
+            let adapters = adapters::list().ok();
             let free = free_space(&dir);
             let _ = tx.send(Local::Refreshed {
                 generation,
@@ -637,9 +639,7 @@ impl Desktop {
         }
         // Invalidate any in-flight adapter enumeration snapshot so a stale
         // pre-Wi-Fi-Direct refresh cannot tear down the newly started server.
-        self.refresh_gen = self.refresh_gen.wrapping_add(1);
-        self.refresh_in_flight = false;
-        self.last_refresh = Instant::now();
+        self.invalidate_refresh();
 
         match ActiveServer::start(
             adapter,
@@ -795,8 +795,7 @@ impl Desktop {
                         }
                     }
                     self.save();
-                    self.refresh_gen = self.refresh_gen.wrapping_add(1);
-                    self.refresh_in_flight = false;
+                    self.invalidate_refresh();
                     self.refresh();
                 }
                 Local::Refreshed {
@@ -809,7 +808,7 @@ impl Desktop {
                     }
                     self.refresh_in_flight = false;
                     self.free = free;
-                    if let Ok(adapters) = adapters {
+                    if let Some(adapters) = adapters {
                         self.on_adapters(adapters);
                     }
                 }

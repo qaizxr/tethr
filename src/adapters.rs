@@ -148,8 +148,7 @@ pub fn list() -> Result<Vec<Adapter>> {
                 n => return Err(std::io::Error::from_raw_os_error(n as i32).into()),
             }
         }
-        if buffer.is_empty()
-            || (size as usize) < size_of::<IP_ADAPTER_ADDRESSES_LH>()
+        if (size as usize) < size_of::<IP_ADAPTER_ADDRESSES_LH>()
             || buffer.len() * size_of::<u64>() < size_of::<IP_ADAPTER_ADDRESSES_LH>()
         {
             return Ok(result);

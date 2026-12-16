@@ -25,7 +25,7 @@ fn kind_slug(kind: LinkKind) -> &'static str {
     }
 }
 
-fn kind_name(kind: LinkKind) -> &'static str {
+pub(super) fn kind_name(kind: LinkKind) -> &'static str {
     match kind {
         LinkKind::Wifi => "Wi-Fi",
         LinkKind::Ethernet => "Ethernet",

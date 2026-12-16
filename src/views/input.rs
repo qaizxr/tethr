@@ -1,17 +1,24 @@
 use crate::app::{Action, Desktop, Page};
 use gpui::{Context, ExternalPaths, Focusable, KeyDownEvent, Window};
 
+fn dialog_open(this: &Desktop) -> bool {
+    this.link.has_modal()
+        || this.confirm_discard
+        || this.open_menu == Some(crate::prefs::MenuId::ClearHistory)
+}
+
+fn blocked(this: &Desktop) -> bool {
+    dialog_open(this) || this.direct.is_open()
+}
+
 pub fn handle_key_down(
     this: &mut Desktop,
     e: &KeyDownEvent,
     w: &mut Window,
     cx: &mut Context<Desktop>,
 ) {
-    let dialog_open = this.link.has_modal()
-        || this.confirm_discard
-        || this.open_menu == Some(crate::prefs::MenuId::ClearHistory);
-    let blocking =
-        this.has_blocking_modal() || this.open_menu == Some(crate::prefs::MenuId::ClearHistory);
+    let dialog_open = dialog_open(this);
+    let blocking = blocked(this);
     let cmd_or_ctrl = e.keystroke.modifiers.control || e.keystroke.modifiers.platform;
     if cmd_or_ctrl && !blocking {
         match e.keystroke.key.as_str() {
@@ -99,7 +106,7 @@ pub fn handle_drop(
     _: &mut Window,
     cx: &mut Context<Desktop>,
 ) {
-    if this.has_blocking_modal() || this.open_menu == Some(crate::prefs::MenuId::ClearHistory) {
+    if blocked(this) {
         return;
     }
     this.add_paths(files.paths().to_vec());

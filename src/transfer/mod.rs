@@ -12,11 +12,13 @@ pub(crate) use receive::receive_parallel;
 pub use receive::{ReceiveConfig, receive};
 pub(crate) use send::send_parallel;
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::{HashMap, HashSet},
+    future::Future,
     path::PathBuf,
+    time::Duration,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -30,6 +32,18 @@ pub(crate) const STAGE: &str = ".tethr-partials";
 pub(crate) const LEGACY_STAGE: &str = ".kable-partials";
 pub(crate) const SKIP_OFFSET: u64 = u64::MAX;
 pub(crate) const ABORT_DIGEST: [u8; 32] = [0; 32];
+
+pub(crate) async fn io_op<T>(
+    control: &Control,
+    dur: Duration,
+    fut: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::select! {
+        biased;
+        _ = control.cancelled() => bail!("Cancelled"),
+        res = tokio::time::timeout(dur, fut) => res?,
+    }
+}
 
 fn deserialize_bounded_vec<'de, D, T>(deserializer: D) -> std::result::Result<Vec<T>, D::Error>
 where
@@ -87,7 +101,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for BoundedVec<T> {
 
 pub(crate) async fn write_msg<S: AsyncWrite + Unpin, T: Serialize>(s: &mut S, v: &T) -> Result<()> {
     let b = serde_json::to_vec(v)?;
-    ensure!(b.len() <= MAX_MESSAGE, "Too many files in one transfer");
+    ensure!(b.len() <= MAX_MESSAGE, "Control message too large");
     s.write_all(&(b.len() as u32).to_be_bytes()).await?;
     s.write_all(&b).await?;
     s.flush().await?;

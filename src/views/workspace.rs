@@ -227,7 +227,7 @@ impl View<'_, '_> {
                 .enumerate()
                 .map(|(i, p)| (p.name.clone(), i == selected_idx, Action::Choose(i)))
                 .collect();
-            page = page.child(self.segmented("connected-peers", options, false));
+            page = page.child(self.segmented("connected-peers", options));
         }
 
         if let Some(banner) = self.faster_cable_banner() {

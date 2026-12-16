@@ -43,7 +43,6 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // Signal the WinRT owner thread to close WiFiDirectDevice and uninitialize WinRT.
         self.hold.take();
         // Wait with a bounded timeout for Close() + RoUninitialize() to finish,
         // then join the worker thread deterministically without hanging the UI.
@@ -55,8 +54,6 @@ impl Drop for Session {
             if finished && let Some(handle) = self.thread.take() {
                 let _ = handle.join();
             }
-        } else if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
         }
     }
 }
@@ -178,11 +175,9 @@ impl DirectPicker {
                 }
                 Err(mpsc::TryRecvError::Empty) if started.elapsed() < DIRECT_TIMEOUT => None,
                 Err(_) => {
-                    cancel.store(true, Ordering::Release);
+                    let event = timed_out(cancel);
                     *self = Self::Closed;
-                    Some(DirectEvent::Failed(anyhow::anyhow!(
-                        "Wi-Fi Direct did not respond. Check pairing in Windows Settings."
-                    )))
+                    Some(event)
                 }
             },
             Self::Connecting {
@@ -200,15 +195,20 @@ impl DirectPicker {
                 }
                 Err(mpsc::TryRecvError::Empty) if started.elapsed() < DIRECT_TIMEOUT => None,
                 Err(_) => {
-                    cancel.store(true, Ordering::Release);
+                    let event = timed_out(cancel);
                     *self = Self::Closed;
-                    Some(DirectEvent::Failed(anyhow::anyhow!(
-                        "Wi-Fi Direct did not respond. Check pairing in Windows Settings."
-                    )))
+                    Some(event)
                 }
             },
         }
     }
+}
+
+const NO_RESPONSE: &str = "Wi-Fi Direct did not respond. Check pairing in Windows Settings.";
+
+fn timed_out(cancel: &AtomicBool) -> DirectEvent {
+    cancel.store(true, Ordering::Release);
+    DirectEvent::Failed(anyhow::anyhow!(NO_RESPONSE))
 }
 
 /// Convert a WinRT `windows::core::Error` into a plain `String`-backed `anyhow::Error`

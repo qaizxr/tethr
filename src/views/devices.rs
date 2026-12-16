@@ -16,7 +16,7 @@ impl View<'_, '_> {
             .gap(px(10.))
             .py(px(6.))
             .child(discovery_art(116., self.th.muted_foreground))
-            .child(self.busy("discovery-spinner", status.to_owned()))
+            .child(self.busy(status.to_owned()))
             .child(self.sub(hint.to_owned()).max_w(px(440.)).text_center())
     }
 
@@ -195,11 +195,7 @@ impl View<'_, '_> {
 
     pub fn faster_cable_banner(&self) -> Option<Div> {
         let wired = self.d.faster_wired_adapter()?;
-        let kind_name = match wired.kind {
-            LinkKind::Ethernet => "Ethernet",
-            LinkKind::Usb => "Thunderbolt",
-            LinkKind::Wifi => return None,
-        };
+        let kind_name = super::connection::kind_name(wired.kind);
         Some(
             div().debug_selector(|| "faster-cable-banner".into()).child(
                 row()
@@ -431,11 +427,7 @@ impl View<'_, '_> {
         let attempting = active.pair_attempt.is_some();
         let searching = active.peers.is_empty() && active.found.is_empty();
         let slow = active.started_at.elapsed().as_secs() >= 7;
-        let kind_name = match active.adapter.kind {
-            LinkKind::Ethernet => "Ethernet",
-            LinkKind::Usb => "Thunderbolt",
-            LinkKind::Wifi => "Wi-Fi",
-        };
+        let kind_name = super::connection::kind_name(active.adapter.kind);
 
         if let Some(banner) = self.faster_cable_banner() {
             section = section.child(banner);
@@ -459,10 +451,10 @@ impl View<'_, '_> {
                     "Same network on both laptops, and Tethr open on both.".to_owned(),
                 )
             } else {
-                let hint = match active.adapter.kind {
-                    LinkKind::Ethernet => "Open Tethr on the other laptop.",
-                    LinkKind::Usb => "Open Tethr on the other laptop.",
-                    LinkKind::Wifi => "Open Tethr on the other laptop, same network.",
+                let hint = if active.adapter.kind == LinkKind::Wifi {
+                    "Open Tethr on the other laptop, same network."
+                } else {
+                    "Open Tethr on the other laptop."
                 };
                 (
                     format!("Looking for the other laptop over {kind_name}…"),
@@ -477,7 +469,7 @@ impl View<'_, '_> {
                     .py(px(28.))
                     .px(px(20.))
                     .debug_selector(|| "search-status".into())
-                    .child(self.busy("discovery-spinner", status))
+                    .child(self.busy(status))
                     .child(self.sub(hint).max_w(px(420.)).text_center()),
             );
         } else {

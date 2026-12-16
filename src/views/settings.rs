@@ -5,20 +5,12 @@ use super::{
 use crate::{
     app::Action,
     art::{DOWNLOAD, SHIELD, brand_lockup, glyph},
-    prefs::Prefs,
+    prefs::{Prefs, is_valid_device_name},
     scroll,
     shell::Integration,
 };
 use gpui::{Div, SharedString, div, prelude::*, px};
 use gpui_kit::component::{input::Input, switch::Switch};
-
-fn is_valid_device_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && !name.chars().any(|c| {
-            c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        })
-}
 
 impl View<'_, '_> {
     fn setting_group(&self, title: &'static str, card: Div) -> Div {
@@ -63,7 +55,7 @@ impl View<'_, '_> {
             .into_iter()
             .map(|(l, sel, act)| (l.to_owned(), sel, act))
             .collect();
-        self.setting_row(title, desc, self.segmented(key, mapped, true))
+        self.setting_row(title, desc, self.segmented(key, mapped))
     }
 
     fn toggle_row(&self, title: &'static str, desc: &'static str, on: bool, action: Action) -> Div {

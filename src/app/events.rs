@@ -128,17 +128,19 @@ impl Desktop {
                         let _ = decision.send(ComparedDecision::Decline);
                         return;
                     }
-                    if let Some(offer) = active.offers.iter_mut().find(|o| {
-                        matches!(o.channel, OfferChannel::Comparing { .. })
+                    let found = active.offers.iter_mut().find_map(|o| {
+                        if let OfferChannel::Comparing { dir, .. } = &o.channel
                             && o.peer.id == peer.id
                             && o.manifest.items.len() == manifest.items.len()
                             && o.manifest.total() == manifest.total()
-                    }) {
+                        {
+                            Some((dir.clone(), o))
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some((cmp_dir, offer)) = found {
                         matched_in_place = true;
-                        let cmp_dir = match &offer.channel {
-                            OfferChannel::Comparing { dir, .. } => dir.clone(),
-                            _ => unreachable!(),
-                        };
                         offer.channel = OfferChannel::Compared(decision);
                         offer.review_page = 0;
                         offer.overrides.clear();
